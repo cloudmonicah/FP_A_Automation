@@ -27,10 +27,14 @@ AGG_REVIEW = "REVIEW"
 
 OPEX_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 
-# The FY27 consolidated workbook's category summary that includes the MEDIA
-# category (the CBL Media and Total Opex lines need it). Update the FY when
-# the workbook rolls to the next fiscal year.
-OPEX_TABLEAU_WORKSHEET = "FY27 OPEX Summary YTD by Dept GL (Incl Media)"
+# Consolidated OPEX comes from two tabs of the FY27 consolidated workbook:
+# - every category from the "Excl Media" tab (Business Codes other than MD), and
+# - the CBL Media line from the "Media Only" tab (Business Code MD).
+# The "Incl Media" tab cannot be used: it puts Media's costs inside Marketing,
+# Corporate Sales and IT instead of a separate Media line, while the financial
+# statements show Media on its own line.
+OPEX_TABLEAU_WORKSHEET = "OPEX Summary YTD by Dept GL (Excl Media)"
+OPEX_MEDIA_TABLEAU_WORKSHEET = "FY27 OPEX Summary YTD by Dept GL (Media Only)"
 
 REVENUE_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 

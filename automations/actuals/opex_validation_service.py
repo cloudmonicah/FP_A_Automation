@@ -21,6 +21,7 @@ from automations.actuals.validation_config import (
     OPEX_MAPPINGS,
     OPEX_TABLEAU_WORKBOOK,
     OPEX_TABLEAU_WORKSHEET,
+    OPEX_MEDIA_TABLEAU_WORKSHEET,
 )
 
 # ============================================================
@@ -381,7 +382,8 @@ def _resolve_tableau_columns(
 # ============================================================
 
 
-def build_opex_tableau_values(tableau_rows, closed_period=None, basis="MONTH"):
+def build_opex_tableau_values(tableau_rows, closed_period=None, basis="MONTH",
+                              required_companies=("ALIV", "CBL")):
     """Read category-level monthly actuals without adding subtotal rows twice."""
     if not tableau_rows or closed_period is None:
         raise ValueError("OPEX capture and selected closed period are required.")
@@ -452,12 +454,37 @@ def build_opex_tableau_values(tableau_rows, closed_period=None, basis="MONTH"):
             raise ValueError(f"Invalid {amount_key} amount for {company} / {category}")
         values[company][category] = amount if amount is not None else 0.0
     for company in values:
+        if company not in required_companies and not values[company] and company not in totals:
+            continue
         if not values[company] or company not in totals:
             raise ValueError(
                 f"Missing {company} category rows or company Total in summary capture."
             )
         values[company][f"{company} TOTAL"] = totals[company]
     return values
+
+
+def media_totals(media_rows, closed_period, basis="MONTH") -> float:
+    """CBL Media = the CBL total of the "Media Only" tab (Business Code MD).
+
+    No rows (no Media activity, hidden by the Zero Filter) means 0.
+    """
+    if not media_rows:
+        return 0.0
+    values = build_opex_tableau_values(
+        media_rows, closed_period=closed_period, basis=basis, required_companies=()
+    )
+    return float(values["CBL"].get("CBL TOTAL", 0.0))
+
+
+def add_media_line(tableau_values, media_rows, closed_period, basis="MONTH"):
+    """Put the CBL Media figure into the consolidated values and the CBL total."""
+    media = media_totals(media_rows, closed_period, basis)
+    cbl = tableau_values["CBL"]
+    cbl["MEDIA"] = media
+    if "CBL TOTAL" in cbl:
+        cbl["CBL TOTAL"] = cbl["CBL TOTAL"] + media
+    return tableau_values
 
 
 def _variance_note(
@@ -1360,6 +1387,13 @@ def run_live_opex_validation(
         OPEX_TABLEAU_WORKSHEET,
         closed_period,
     )
+    # Same period settings on the Media Only tab (filters are workbook-wide).
+    prepare_group_copy(
+        tableau_workbook_path,
+        tableau_workbook_path,
+        OPEX_MEDIA_TABLEAU_WORKSHEET,
+        closed_period,
+    )
 
     # ========================================================
     # 4. OPTIONAL - OPEN MAPPED TABLEAU WORKBOOK
@@ -1394,12 +1428,17 @@ def run_live_opex_validation(
             worksheet_name=OPEX_TABLEAU_WORKSHEET,
             tableau_workbook_path=str(tableau_workbook_path),
         )
+        media_text = get_tableau_crosstab_text(
+            worksheet_name=OPEX_MEDIA_TABLEAU_WORKSHEET,
+            tableau_workbook_path=str(tableau_workbook_path),
+        )
     finally:
         close_tableau_forecast_workbook(
             tableau_workbook_path=str(tableau_workbook_path)
         )
         Path(tableau_workbook_path).unlink(missing_ok=True)
     tableau_rows = _parse_direct_cost_crosstab_text(text)
+    media_rows = _parse_direct_cost_crosstab_text(media_text) if media_text.strip() else []
 
     # Save a parsed CSV copy as a second audit artifact.
     period_tag = closed_period.strftime("%Y-%m")
@@ -1427,6 +1466,7 @@ def run_live_opex_validation(
         tableau_rows,
         closed_period=(closed_period),
     )
+    add_media_line(tableau_values, media_rows, closed_period, "MONTH")
 
     # --------------------------------------------------------
     # 7. COMPARE ALIV AND CBL
@@ -1464,6 +1504,7 @@ def run_live_opex_validation(
     tableau_ytd_values = build_opex_tableau_values(
         tableau_rows, closed_period=closed_period, basis="YTD"
     )
+    add_media_line(tableau_ytd_values, media_rows, closed_period, "YTD")
     _write_group_actuals_sheet(
         validation_file,
         tableau_values,
