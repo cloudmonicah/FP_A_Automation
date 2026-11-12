@@ -27,11 +27,8 @@ AGG_REVIEW = "REVIEW"
 
 OPEX_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 
-OPEX_TABLEAU_WORKSHEET = "FY26 OPEX Summary YTD by Dept GL (Excl Media)"
-
-DIRECT_COST_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
-
-DIRECT_COST_TABLEAU_WORKSHEET = "Group Direct Costs Year to Date Summary"
+# Renamed in the FY27 consolidated workbook (was "FY26 OPEX Summary YTD by Dept GL (Excl Media)").
+OPEX_TABLEAU_WORKSHEET = "OPEX Summary YTD by Dept GL (Excl Media)"
 
 REVENUE_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 
@@ -62,7 +59,9 @@ from .mapping import OPEX_MAPPINGS
 
 DIRECT_COST_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 
-DIRECT_COST_TABLEAU_WORKSHEET = "Group Direct Costs Details"
+# The Group detail tab (Company, Business Code, Mapping, Sub Account by month)
+# is "Group Direct Costs Act v Bud" in the FY27 workbook (was "Group Direct Costs Details").
+DIRECT_COST_TABLEAU_WORKSHEET = "Group Direct Costs Act v Bud"
 
 
 # ============================================================

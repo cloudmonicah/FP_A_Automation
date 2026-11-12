@@ -663,16 +663,20 @@ def run_live_revenue_validation(
     # (Finance View) that are missing only leave their lines PENDING.
     notes = {basis: {"ALIV": [], "CBL": []} for basis in ("MONTH", "YTD")}
     unavailable = set()
+    # The tab names as they are spelled in each .twb (extra spaces or a
+    # different case in Tableau still match the mapped name).
+    sources = []
     for key, label, tab in SOURCES:
         path = Path(tableau_sources.get(key) or "")
         problem = None
         if not path.is_file() or path.suffix.lower() != ".twb":
             problem = f"Select the Revenue {key} TWB."
-        elif (
-            ET.parse(path).getroot().find(f'./worksheets/worksheet[@name="{tab}"]')
-            is None
-        ):
-            problem = f"{path.name} does not contain the mapped Revenue tab: {tab}"
+        else:
+            try:
+                tab = resolve_worksheet(path, tab)
+            except ValueError:
+                problem = f"{path.name} does not contain the mapped Revenue tab: {tab}"
+        sources.append((key, label, tab))
         if not problem:
             continue
         if key not in OPTIONAL_KEYS and label not in INDIVIDUAL_ONLY_LABELS:
@@ -702,7 +706,7 @@ def run_live_revenue_validation(
             source = Path(tableau_sources[key])
             targets = [
                 (label, tab)
-                for k, label, tab in SOURCES
+                for k, label, tab in sources
                 if k == key and label not in unavailable
             ]
             if not targets:
