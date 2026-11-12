@@ -1323,14 +1323,6 @@ class ActualsValidationView(tb.Frame):
                 forecast_start=result.get("forecast_start")
                 or self.selected_tableau_settings.get("forecast_start"),
             )
-            if category == "Revenue":
-                from automations.actuals.report_builder import add_run_notes_sheet
-
-                add_run_notes_sheet(
-                    result["final_report"],
-                    filters=result.get("filters_used", []),
-                    notes=result.get("capture_notes", []),
-                )
             if category == "Direct Cost":
                 from automations.actuals.direct_cost_individual_merge import (
                     merge_direct_cost_crosstabs,
