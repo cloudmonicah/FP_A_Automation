@@ -27,8 +27,10 @@ AGG_REVIEW = "REVIEW"
 
 OPEX_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 
-# Renamed in the FY27 consolidated workbook (was "FY26 OPEX Summary YTD by Dept GL (Excl Media)").
-OPEX_TABLEAU_WORKSHEET = "OPEX Summary YTD by Dept GL (Excl Media)"
+# The FY27 consolidated workbook's category summary that includes the MEDIA
+# category (the CBL Media and Total Opex lines need it). Update the FY when
+# the workbook rolls to the next fiscal year.
+OPEX_TABLEAU_WORKSHEET = "FY27 OPEX Summary YTD by Dept GL (Incl Media)"
 
 REVENUE_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 

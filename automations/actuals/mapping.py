@@ -235,7 +235,7 @@ OPEX_MAPPINGS = [
         "individual_tableau_workbook": workbook_path(
             "OPEX", "Information Technology.twb"
         ),
-        "individual_tableau_worksheet": "CBL Monthly Subaccount Actual v Budget (Excl Media)",
+        "individual_tableau_worksheet": "CBL Monthly Subaccount Actual v Budget",
         "individual_actuals_enabled": True,
     },
     {

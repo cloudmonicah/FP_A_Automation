@@ -65,6 +65,9 @@ def _number(value):
 
 
 def _rounded(value):
+    # Statement and consolidated figures arrive as float; Tableau as Decimal.
+    if not isinstance(value, Decimal):
+        value = Decimal(str(value))
     return int(
         value.quantize(
             Decimal("1"),
@@ -388,6 +391,8 @@ def _prepare(
                 member=str(fiscal_end),
             )
 
+    _open_on_sheet(root, tab)
+
     tree.write(
         destination,
         encoding="utf-8",
@@ -395,6 +400,27 @@ def _prepare(
     )
 
     return start, forecast_type
+
+
+def _open_on_sheet(root, tab) -> None:
+    """Make the copy open on ``tab``.
+
+    Tableau opens a workbook on the sheet whose window is marked maximized.
+    Opening on the right tab means a long Window menu (where later tabs fall
+    off the bottom of the screen) can no longer stop the capture.
+    """
+    windows = root.find("./windows")
+    if windows is None:
+        return
+    target = None
+    for window in windows.findall("window"):
+        if window.get("name") == tab:
+            target = window
+        elif window.get("maximized") is not None:
+            del window.attrib["maximized"]
+    if target is None:
+        target = ET.SubElement(windows, "window", {"class": "worksheet", "name": tab})
+    target.set("maximized", "true")
 
 
 def _statement_values(path, closed_period, mapping=MAPPING):
@@ -504,7 +530,11 @@ def _capture_mapping(
             get_tableau_crosstab_rows,
         )
 
-        capture = get_tableau_crosstab_rows
+        from functools import partial
+
+        # The copy opens on the tab (see _open_on_sheet), so a Window-menu
+        # selection that fails is not fatal.
+        capture = partial(get_tableau_crosstab_rows, opened_on_sheet=True)
 
     if opener is None:
         from automations.forecast.tableau_service import (

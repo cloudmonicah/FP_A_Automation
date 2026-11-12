@@ -1124,16 +1124,27 @@ def get_tableau_crosstab_rows(
     raw_output_folder: str | Path | None = None,
     sequence_number: int | None = None,
     tableau_workbook_path: str | Path | None = None,
+    opened_on_sheet: bool = False,
 ) -> list[dict]:
 
     # ========================================================
     # STEP 1 - SELECT REQUESTED TABLEAU WORKSHEET
     # ========================================================
 
-    select_tableau_worksheet(
-        worksheet_name=worksheet_name,
-        tableau_workbook_path=tableau_workbook_path,
-    )
+    try:
+        select_tableau_worksheet(
+            worksheet_name=worksheet_name,
+            tableau_workbook_path=tableau_workbook_path,
+        )
+    except RuntimeError as exc:
+        # The workbook copy was saved to open on this tab, so it is already
+        # showing even when the Window menu cannot be used.
+        if not opened_on_sheet:
+            raise
+        print(
+            f"Window menu selection failed ({exc}); continuing on the tab "
+            f'the copy opened on: "{worksheet_name}"'
+        )
 
     # --------------------------------------------------------
     # Large summary worksheets need time to render.
