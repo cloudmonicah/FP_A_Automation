@@ -1,22 +1,22 @@
-def _media_rows():
+def _incl_rows():
     month, ytd = "September 2026 Actual YTD", "Grand Total Actual YTD"
     return [
-        {"Company": "CBL", "GL FS Category": "MARKETING", month: "120,000", ytd: "350,000"},
-        {"Company": "", "GL FS Category": "CORPORATE SALES", month: "46,000", ytd: "159,000"},
-        {"Company": "CBL Total", "GL FS Category": "", month: "166,000", ytd: "509,000"},
+        {"Company": "ALIV", "GL FS Category": "MARKETING", month: "159,000", ytd: "629,000"},
+        {"Company": "ALIV Total", "GL FS Category": "", month: "159,000", ytd: "629,000"},
+        {"Company": "CBL", "GL FS Category": "MARKETING", month: "300,000", ytd: "822,000"},
+        {"Company": "", "GL FS Category": "CORPORATE SALES", month: "350,000", ytd: "1,079,000"},
+        {"Company": "CBL Total", "GL FS Category": "", month: "650,000", ytd: "1,901,000"},
     ]
 
 
-def test_media_line_comes_from_the_media_only_tab():
+def test_media_is_incl_media_total_minus_excl_media_total():
     from datetime import date
-    from automations.actuals.opex_validation_service import add_media_line, media_totals
+    from automations.actuals.opex_validation_service import add_media_line
 
     period = date(2026, 9, 30)
-    assert media_totals(_media_rows(), period, "MONTH") == 166000
-    assert media_totals(_media_rows(), period, "YTD") == 509000
-    assert media_totals([], period) == 0.0
-
-    values = {"ALIV": {"ALIV TOTAL": 1.0}, "CBL": {"MARKETING": 166000.0, "CBL TOTAL": 5875000.0}}
-    add_media_line(values, _media_rows(), period, "MONTH")
-    assert values["CBL"]["MEDIA"] == 166000
-    assert values["CBL"]["CBL TOTAL"] == 6041000
+    excl = {"ALIV": {"ALIV TOTAL": 159000.0},
+            "CBL": {"MARKETING": 166000.0, "CORPORATE SALES": 320000.0, "CBL TOTAL": 486000.0}}
+    add_media_line(excl, _incl_rows(), period, "MONTH")
+    assert excl["CBL"]["MEDIA"] == 164000
+    assert excl["CBL"]["CBL TOTAL"] == 650000
+    assert excl["CBL"]["MARKETING"] == 166000

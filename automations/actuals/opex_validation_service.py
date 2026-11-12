@@ -21,7 +21,7 @@ from automations.actuals.validation_config import (
     OPEX_MAPPINGS,
     OPEX_TABLEAU_WORKBOOK,
     OPEX_TABLEAU_WORKSHEET,
-    OPEX_MEDIA_TABLEAU_WORKSHEET,
+    OPEX_INCL_MEDIA_TABLEAU_WORKSHEET,
 )
 
 # ============================================================
@@ -464,26 +464,22 @@ def build_opex_tableau_values(tableau_rows, closed_period=None, basis="MONTH",
     return values
 
 
-def media_totals(media_rows, closed_period, basis="MONTH") -> float:
-    """CBL Media = the CBL total of the "Media Only" tab (Business Code MD).
+def media_total(incl_media_rows, excl_cbl_total, closed_period, basis="MONTH") -> float:
+    """CBL Media = CBL total of the "Incl Media" tab - CBL total of "Excl Media"."""
+    incl = build_opex_tableau_values(incl_media_rows, closed_period=closed_period, basis=basis)
+    return float(incl["CBL"]["CBL TOTAL"]) - float(excl_cbl_total)
 
-    No rows (no Media activity, hidden by the Zero Filter) means 0.
+
+def add_media_line(tableau_values, incl_media_rows, closed_period, basis="MONTH"):
+    """Put the CBL Media figure into the consolidated values and the CBL total.
+
+    ``tableau_values`` are the "Excl Media" values; afterwards the CBL total
+    equals the "Incl Media" CBL total.
     """
-    if not media_rows:
-        return 0.0
-    values = build_opex_tableau_values(
-        media_rows, closed_period=closed_period, basis=basis, required_companies=()
-    )
-    return float(values["CBL"].get("CBL TOTAL", 0.0))
-
-
-def add_media_line(tableau_values, media_rows, closed_period, basis="MONTH"):
-    """Put the CBL Media figure into the consolidated values and the CBL total."""
-    media = media_totals(media_rows, closed_period, basis)
     cbl = tableau_values["CBL"]
+    media = media_total(incl_media_rows, cbl["CBL TOTAL"], closed_period, basis)
     cbl["MEDIA"] = media
-    if "CBL TOTAL" in cbl:
-        cbl["CBL TOTAL"] = cbl["CBL TOTAL"] + media
+    cbl["CBL TOTAL"] = cbl["CBL TOTAL"] + media
     return tableau_values
 
 
@@ -1387,11 +1383,11 @@ def run_live_opex_validation(
         OPEX_TABLEAU_WORKSHEET,
         closed_period,
     )
-    # Same period settings on the Media Only tab (filters are workbook-wide).
+    # Same period settings on the Incl Media tab (filters are workbook-wide).
     prepare_group_copy(
         tableau_workbook_path,
         tableau_workbook_path,
-        OPEX_MEDIA_TABLEAU_WORKSHEET,
+        OPEX_INCL_MEDIA_TABLEAU_WORKSHEET,
         closed_period,
     )
 
@@ -1429,7 +1425,7 @@ def run_live_opex_validation(
             tableau_workbook_path=str(tableau_workbook_path),
         )
         media_text = get_tableau_crosstab_text(
-            worksheet_name=OPEX_MEDIA_TABLEAU_WORKSHEET,
+            worksheet_name=OPEX_INCL_MEDIA_TABLEAU_WORKSHEET,
             tableau_workbook_path=str(tableau_workbook_path),
         )
     finally:
@@ -1438,7 +1434,7 @@ def run_live_opex_validation(
         )
         Path(tableau_workbook_path).unlink(missing_ok=True)
     tableau_rows = _parse_direct_cost_crosstab_text(text)
-    media_rows = _parse_direct_cost_crosstab_text(media_text) if media_text.strip() else []
+    media_rows = _parse_direct_cost_crosstab_text(media_text)
 
     # Save a parsed CSV copy as a second audit artifact.
     period_tag = closed_period.strftime("%Y-%m")

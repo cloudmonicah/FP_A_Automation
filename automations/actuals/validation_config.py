@@ -29,12 +29,11 @@ OPEX_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 
 # Consolidated OPEX comes from two tabs of the FY27 consolidated workbook:
 # - every category from the "Excl Media" tab (Business Codes other than MD), and
-# - the CBL Media line from the "Media Only" tab (Business Code MD).
-# The "Incl Media" tab cannot be used: it puts Media's costs inside Marketing,
-# Corporate Sales and IT instead of a separate Media line, while the financial
-# statements show Media on its own line.
+# - the CBL Media line = CBL total of the "Incl Media" tab minus the CBL total
+#   of the "Excl Media" tab. "Incl Media" carries Media's costs inside
+#   Marketing, Corporate Sales and IT, so the difference is exactly Media.
 OPEX_TABLEAU_WORKSHEET = "OPEX Summary YTD by Dept GL (Excl Media)"
-OPEX_MEDIA_TABLEAU_WORKSHEET = "FY27 OPEX Summary YTD by Dept GL (Media Only)"
+OPEX_INCL_MEDIA_TABLEAU_WORKSHEET = "FY27 OPEX Summary YTD by Dept GL (Incl Media)"
 
 REVENUE_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 
