@@ -375,11 +375,39 @@ def report_status(path):
     return _report_status(path)
 
 
-def prepare_group_copy(source, destination, tab, closed_period):
+def _tab_key(name, drop_fy=False):
+    text = " ".join(str(name or "").casefold().split())
+    return re.sub(r"^fy\d{2}\s+", "", text) if drop_fy else text
+
+
+def find_group_tab(root, tab):
+    """The worksheet in ``root`` matching ``tab``.
+
+    Case and extra spaces are ignored, and a leading "FY26 " / "FY27 " on
+    either name is allowed, because the consolidated workbooks are renamed
+    each fiscal year. Returns the element, or None.
+    """
+    sheets = root.findall("./worksheets/worksheet")
+    for drop_fy in (False, True):
+        matches = [s for s in sheets if _tab_key(s.get("name"), drop_fy) == _tab_key(tab, drop_fy)]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def prepare_group_copy(source, destination, tab, closed_period, open_on_tab=True):
+    """Prepare the consolidated workbook copy; returns the tab's real name.
+
+    With ``open_on_tab`` the copy opens directly on the tab.
+    """
     root = ET.parse(source).getroot()
-    sheet = root.find(f"./worksheets/worksheet[@name='{tab}']")
+    sheet = find_group_tab(root, tab)
     if sheet is None:
+        similar = [s.get("name") for s in root.findall("./worksheets/worksheet")
+                   if "summary" in _tab_key(s.get("name")) or "detail" in _tab_key(s.get("name"))]
+        print(f"[GROUP] Tab not found: {tab!r}. Summary/detail tabs in {Path(source).name}: {similar}", flush=True)
         raise ValueError(f"Group worksheet not found: {tab}")
+    tab = sheet.get("name")
     start = date(
         closed_period.year + (closed_period.month == 12),
         closed_period.month % 12 + 1,
@@ -437,8 +465,13 @@ def prepare_group_copy(source, destination, tab, closed_period):
                     member.set(
                         "member", f'"FY{forecast_end%100:02} Forecast_{start:%m%Y}"'
                     )
+    if open_on_tab:
+        from shared.tableau_temp_copies import open_on_sheet
+
+        open_on_sheet(root, tab)
     # Preserve all department, account, and Excl Media filters from the supplied TWB.
     ET.ElementTree(root).write(destination, encoding="utf-8", xml_declaration=True)
+    return tab
 
 
 def finalize_actuals_report_in_place(

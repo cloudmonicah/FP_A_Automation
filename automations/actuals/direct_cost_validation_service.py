@@ -1809,7 +1809,7 @@ def run_live_direct_cost_validation(
     from shared.tableau_temp_copies import temp_twb_path
 
     tableau_workbook_path = temp_twb_path(source_tableau_path, "GroupActuals")
-    prepare_group_copy(
+    group_tab = prepare_group_copy(
         source_tableau_path,
         tableau_workbook_path,
         DIRECT_COST_TABLEAU_WORKSHEET,
@@ -1857,7 +1857,8 @@ def run_live_direct_cost_validation(
     try:
         tableau_clipboard_text = get_tableau_crosstab_text(
             tableau_workbook_path=str(tableau_workbook_path),
-            worksheet_name=DIRECT_COST_TABLEAU_WORKSHEET,
+            worksheet_name=group_tab,
+            opened_on_sheet=True,
         )
     finally:
         close_tableau_forecast_workbook(

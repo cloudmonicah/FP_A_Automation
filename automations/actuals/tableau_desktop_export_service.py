@@ -2052,6 +2052,7 @@ def get_tableau_crosstab_text(
     worksheet_name: str,
     max_menu_attempts: int = 3,
     tableau_workbook_path: str | None = None,
+    opened_on_sheet: bool = False,
 ) -> str:
     """
     Select a Tableau worksheet, copy its crosstab, and return
@@ -2064,9 +2065,18 @@ def get_tableau_crosstab_text(
     # 1. SELECT WORKSHEET
     # ========================================================
 
-    select_tableau_worksheet(
-        worksheet_name=worksheet_name, tableau_workbook_path=tableau_workbook_path
-    )
+    try:
+        select_tableau_worksheet(
+            worksheet_name=worksheet_name, tableau_workbook_path=tableau_workbook_path
+        )
+    except RuntimeError as exc:
+        # The copy was saved to open on this tab, so it is already showing.
+        if not opened_on_sheet:
+            raise
+        print(
+            f"Window menu selection failed ({exc}); continuing on the tab "
+            f'the copy opened on: "{worksheet_name}"'
+        )
 
     time.sleep(1.5)
 

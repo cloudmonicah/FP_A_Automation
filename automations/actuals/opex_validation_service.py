@@ -1377,18 +1377,19 @@ def run_live_opex_validation(
     from shared.tableau_temp_copies import temp_twb_path
 
     tableau_workbook_path = temp_twb_path(source_tableau_path, "GroupActuals")
-    prepare_group_copy(
+    excl_tab = prepare_group_copy(
         source_tableau_path,
         tableau_workbook_path,
         OPEX_TABLEAU_WORKSHEET,
         closed_period,
     )
     # Same period settings on the Incl Media tab (filters are workbook-wide).
-    prepare_group_copy(
+    incl_tab = prepare_group_copy(
         tableau_workbook_path,
         tableau_workbook_path,
         OPEX_INCL_MEDIA_TABLEAU_WORKSHEET,
         closed_period,
+        open_on_tab=False,  # the copy opens on the Excl Media tab
     )
 
     # ========================================================
@@ -1421,11 +1422,12 @@ def run_live_opex_validation(
     raw_folder = Path(output_paths["tableau_raw_copies"])
     try:
         text = get_tableau_crosstab_text(
-            worksheet_name=OPEX_TABLEAU_WORKSHEET,
+            worksheet_name=excl_tab,
             tableau_workbook_path=str(tableau_workbook_path),
+            opened_on_sheet=True,
         )
         media_text = get_tableau_crosstab_text(
-            worksheet_name=OPEX_INCL_MEDIA_TABLEAU_WORKSHEET,
+            worksheet_name=incl_tab,
             tableau_workbook_path=str(tableau_workbook_path),
         )
     finally:

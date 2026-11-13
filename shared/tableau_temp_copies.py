@@ -38,3 +38,27 @@ def temp_twb_path(source: str | Path, tag: str) -> Path:
     folder = tableau_temp_folder()
     cleanup_stale_temp_copies(folder)
     return folder / f"{source.stem}_{tag}_{uuid4().hex[:8]}.twb"
+
+
+def open_on_sheet(root, tab) -> None:
+    """Make a .twb copy open on ``tab`` (``root`` is the parsed workbook XML).
+
+    Tableau opens a workbook on the sheet whose window is marked maximized.
+    Opening on the right tab means a long Window menu (where later tabs fall
+    off the bottom of the screen) can no longer stop a capture.
+    """
+    import xml.etree.ElementTree as ET
+
+    windows = root.find("./windows")
+    if windows is None:
+        return
+    target = None
+    for window in windows.findall("window"):
+        if window.get("name") == tab:
+            target = window
+        elif window.get("maximized") is not None:
+            del window.attrib["maximized"]
+    if target is None:
+        target = ET.SubElement(windows, "window", {"class": "worksheet", "name": tab})
+    target.set("maximized", "true")
+

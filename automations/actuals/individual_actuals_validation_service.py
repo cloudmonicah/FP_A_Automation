@@ -403,24 +403,9 @@ def _prepare(
 
 
 def _open_on_sheet(root, tab) -> None:
-    """Make the copy open on ``tab``.
+    from shared.tableau_temp_copies import open_on_sheet
 
-    Tableau opens a workbook on the sheet whose window is marked maximized.
-    Opening on the right tab means a long Window menu (where later tabs fall
-    off the bottom of the screen) can no longer stop the capture.
-    """
-    windows = root.find("./windows")
-    if windows is None:
-        return
-    target = None
-    for window in windows.findall("window"):
-        if window.get("name") == tab:
-            target = window
-        elif window.get("maximized") is not None:
-            del window.attrib["maximized"]
-    if target is None:
-        target = ET.SubElement(windows, "window", {"class": "worksheet", "name": tab})
-    target.set("maximized", "true")
+    open_on_sheet(root, tab)
 
 
 def _statement_values(path, closed_period, mapping=MAPPING):
