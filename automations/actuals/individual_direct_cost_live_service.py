@@ -41,6 +41,9 @@ def _prepare(source, target, worksheet, closed_period):
                 if calc is not None:
                     calc.set('formula', f'#{start:%Y-%m-%d}#')
                 edits += 1
+    from shared.tableau_temp_copies import open_on_sheet
+
+    open_on_sheet(root, worksheet)  # the copy opens on this tab
     tree.write(target, encoding='utf-8', xml_declaration=True)
     return edits
 
@@ -102,6 +105,8 @@ def run_individual_direct_cost_live(*, output_paths, closed_period, tableau_sett
     completed = 0
     routes = list(INDIVIDUAL_DIRECT_COST_MAPPINGS)
     for index, route in enumerate(routes, 1):
+        if route.get('individual_actuals_enabled') is False:
+            continue  # e.g. a total line: the report adds up its component lines
         company, line = route['company'], route['fs_line']
         source = Path(route['individual_tableau_workbook'])
         worksheet = route['individual_tableau_worksheet']
@@ -118,7 +123,8 @@ def run_individual_direct_cost_live(*, output_paths, closed_period, tableau_sett
             open_tableau_workbook(tableau_workbook_path=str(temp))
             opened = True
             time.sleep(wait_seconds)
-            text = get_tableau_crosstab_text(tableau_workbook_path=str(temp), worksheet_name=worksheet)
+            text = get_tableau_crosstab_text(tableau_workbook_path=str(temp), worksheet_name=worksheet,
+                                             opened_on_sheet=True)
             matrix = _matrix(text)
             count = max(0, len(matrix) - 2)
             if count == 0:

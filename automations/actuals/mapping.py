@@ -398,7 +398,7 @@ INDIVIDUAL_DIRECT_COST_MAPPINGS = [
         "individual_tableau_worksheet": "Direct Costs Details - Month Actual v Budget",
         "tableau_categories": [],
         "aggregation": AGG_TOTAL,
-        "individual_actuals_enabled": True,
+        "individual_actuals_enabled": False,
         "note": "Total/control mapping; do not double count as a component.",
     },
     # ---------------- CBL ----------------
@@ -435,8 +435,8 @@ INDIVIDUAL_DIRECT_COST_MAPPINGS = [
     {
         "company": "CBL",
         "fs_line": "Voice termination costs",
-        "individual_tableau_workbook": rf"{_DC_FOLDER}\Cable Bahamas Group Direct Costs_Engineering.twb",
-        "individual_tableau_worksheet": "Direct Costs Details - Month Actual v Budget",
+        "individual_tableau_workbook": rf"{_DC_FOLDER}\Group Direct Costs_Consumer Product Development.twb",
+        "individual_tableau_worksheet": "CBL Group Direct Costs Details YTD - Actual v Budget",
         "tableau_categories": ["INTERCONNECT COST"],
         "aggregation": AGG_SUM,
         "individual_actuals_enabled": True,
@@ -464,8 +464,8 @@ INDIVIDUAL_DIRECT_COST_MAPPINGS = [
     {
         "company": "CBL",
         "fs_line": "DTH cost of sales",
-        "individual_tableau_workbook": rf"{_DC_FOLDER}\Cable Bahamas Group Direct Costs_Engineering.twb",
-        "individual_tableau_worksheet": "Direct Costs Details - Month Actual v Budget",
+        "individual_tableau_workbook": rf"{_DC_FOLDER}\Group Direct Costs_Consumer Product Development.twb",
+        "individual_tableau_worksheet": "CBL Group Direct Costs Details YTD - Actual v Budget",
         "tableau_categories": ["DTH"],
         "aggregation": AGG_SUM,
         "individual_actuals_enabled": True,
@@ -473,8 +473,8 @@ INDIVIDUAL_DIRECT_COST_MAPPINGS = [
     {
         "company": "CBL",
         "fs_line": "Smart Home Products COS",
-        "individual_tableau_workbook": rf"{_DC_FOLDER}\Cable Bahamas Group Direct Costs_Engineering.twb",
-        "individual_tableau_worksheet": "Direct Costs Details - Month Actual v Budget",
+        "individual_tableau_workbook": rf"{_DC_FOLDER}\Group Direct Costs_Consumer Product Development.twb",
+        "individual_tableau_worksheet": "CBL Group Direct Costs Details YTD - Actual v Budget",
         "tableau_categories": ["SMART HOME PRODUCTS COST"],
         "aggregation": AGG_SUM,
         "individual_actuals_enabled": True,

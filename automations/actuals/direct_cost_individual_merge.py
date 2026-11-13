@@ -59,6 +59,55 @@ def _find_header(rows, closed_period):
             ytd[0] if len(ytd) == 1 else None)
 
 
+def _month_of(value):
+    """(year, month) of a month header such as 'September 2026', 'Sep-26' or a date."""
+    from datetime import date as _date, datetime as _dt
+    if isinstance(value, (_dt, _date)):
+        return value.year, value.month
+    text = str(value or '').strip()
+    for fmt in ('%B %Y', '%b %Y', '%b-%y', '%B-%y', '%b %y', '%Y-%m-%d %H:%M:%S', '%Y-%m-%d'):
+        try:
+            d = _dt.strptime(text, fmt)
+            return d.year, d.month
+        except ValueError:
+            continue
+    return None
+
+
+def _extract_measure_rows(rows, closed_period, fiscal_start_month=7):
+    """Views with months across and measures down (Actual / Budget / Variance).
+
+    Monthly = the Actual row in the closed month's column.
+    YTD = the Actual row added from the fiscal year's first month to the
+    closed month. Returns None when the table is not laid out this way.
+    """
+    for h, header_row in enumerate(rows[:4]):
+        months = {i: _month_of(v) for i, v in enumerate(header_row)}
+        months = {i: m for i, m in months.items() if m}
+        if len(months) < 2:
+            continue
+        actual = [r for r in rows[h + 1:]
+                  if any(_key(v) in ('ACTUAL', 'ACTUALS', 'ACTUALYTD') for v in r[:min(3, len(r))])]
+        if len(actual) != 1:
+            return None
+        row = actual[0]
+        target = (closed_period.year, closed_period.month)
+        start_year = closed_period.year - (closed_period.month < fiscal_start_month)
+        start = (start_year, fiscal_start_month)
+        month_cols = [i for i, m in months.items() if m == target]
+        ytd_cols = [i for i, m in months.items() if start <= m <= target]
+        if len(month_cols) != 1:
+            return None
+        def value(i):
+            n = _number(row[i] if i < len(row) else None)
+            return n if n is not None else Decimal(0)
+        monthly = value(month_cols[0])
+        ytd = sum((value(i) for i in ytd_cols), Decimal(0))
+        return (_thousands(monthly), _thousands(ytd),
+                f'Actual row: Monthly {monthly:,.0f}; YTD {ytd:,.0f} (dollars, {len(ytd_cols)} months)')
+    return None
+
+
 def _extract_dedicated_total(rows, header, cat_col, company_col, month_col, ytd_col, company):
     """A worksheet that already holds this line's total: read its total row.
 
@@ -95,6 +144,9 @@ def _extract(ws, route, closed_period):
         return None, None, 'Missing Tableau period/measure header rows'
     header, cat_col, company_col, month_col, ytd_col = found
     if month_col is None and ytd_col is None:
+        measure = _extract_measure_rows(rows, closed_period, route.get('fiscal_start_month', 7))
+        if measure is not None:
+            return measure
         return None, None, 'No unique period-specific Actual and Grand Total Actual columns'
 
     company = _key(route['company'])
@@ -205,6 +257,8 @@ def merge_direct_cost_crosstabs(*, report_path, crosstab_path, closed_period):
     try:
         components = []
         for index, route in enumerate(INDIVIDUAL_DIRECT_COST_MAPPINGS, 1):
+            if route.get('individual_actuals_enabled') is False:
+                continue  # a total line: the report adds up its component lines
             company, line = route['company'], route['fs_line']
             name = re.sub(r'[\\/*?:\[\]]', '_', f'{index:03d}_{company}_{line}')[:31]
             if route.get('add_to'):
