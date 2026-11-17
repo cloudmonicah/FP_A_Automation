@@ -7,27 +7,6 @@ import time
 # ============================================================
 # TABLEAU DESKTOP CLOSE SERVICE
 # ============================================================
-#
-# PURPOSE
-# -------
-# Safely close the Tableau Desktop workbook used by the
-# Forecast Refresh process after all Tableau extraction and
-# Excel workbook updates have completed.
-#
-# IMPORTANT BUSINESS RULES
-# ------------------------
-# 1. Do NOT kill every Tableau process.
-# 2. Only target the Tableau window associated with the
-#    forecast workbook selected by the user.
-# 3. Allow Tableau to close normally first.
-# 4. Handle a possible save confirmation dialog.
-# 5. During a run, do NOT save changes on shutdown: the Forecast
-#    Start parameter was already written to the .twb before
-#    Tableau Desktop was opened. Saving the person's own work is
-#    done before the run starts (close_all_tableau_workbooks(save=True)).
-# 6. Tableau cleanup should not cause a successful forecast
-#    update to be reported as failed.
-# ============================================================
 
 
 # ============================================================
@@ -188,19 +167,7 @@ def _tableau_window_exists(
 # ============================================================
 
 
-def _handle_save_dialog(save: bool = False) -> bool:
-    """
-    Look for a Tableau/Windows save confirmation dialog and
-    choose the option that closes WITHOUT saving.
-
-    Button captions vary between Tableau/Windows versions, so
-    several common captions are supported.
-
-    Returns:
-        True  -> a dialog/button was handled
-        False -> no supported dialog was found
-    """
-
+def _handle_save_dialog(save: bool = False, owner=None) -> bool:
     # --------------------------------------------------------
     # LAZY IMPORT - DO NOT MOVE TO TOP OF FILE.
     # --------------------------------------------------------
@@ -226,8 +193,17 @@ def _handle_save_dialog(save: bool = False) -> bool:
         ]
     )
 
-    for window in desktop.windows():
+    # for window in desktop.windows():
+    candidates = []
+    if owner is not None:
+        try:
+            candidates.extend(owner.children(control_type="Window"))
 
+        except Exception:
+            pass
+    candidates.extend(desktop.windows())
+
+    for window in candidates:
         try:
 
             title = _normalize_text(window.window_text())
@@ -382,7 +358,7 @@ def close_tableau_forecast_workbook(
         # HANDLE POSSIBLE SAVE CONFIRMATION
         # ====================================================
 
-        dialog_handled = _handle_save_dialog()
+        dialog_handled = _handle_save_dialog(owner=window)
 
         result["dialog_handled"] = dialog_handled
 
@@ -411,7 +387,7 @@ def close_tableau_forecast_workbook(
 
             if not dialog_handled:
 
-                if _handle_save_dialog():
+                if _handle_save_dialog(owner=window):
 
                     dialog_handled = True
 
@@ -509,7 +485,9 @@ def close_all_tableau_workbooks(wait_seconds: float = 15.0, save: bool = False) 
         if not titles:
             return result
 
-        print(f"Closing {len(titles)} open Tableau workbook(s) before opening the next one...")
+        print(
+            f"Closing {len(titles)} open Tableau workbook(s) before opening the next one..."
+        )
         for window in Desktop(backend="uia").windows():
             try:
                 title = window.window_text()
@@ -531,11 +509,15 @@ def close_all_tableau_workbooks(wait_seconds: float = 15.0, save: bool = False) 
 
         result["closed"] = [t for t in titles if t not in remaining]
         if remaining:
-            result["warning"] = "These Tableau workbooks did not close: " + ", ".join(remaining)
+            result["warning"] = "These Tableau workbooks did not close: " + ", ".join(
+                remaining
+            )
             print("[WARNING] " + result["warning"])
         else:
             print("All Tableau workbooks closed.")
     except Exception as exc:
-        result["warning"] = "Tableau could not be closed automatically. Please close it yourself."
+        result["warning"] = (
+            "Tableau could not be closed automatically. Please close it yourself."
+        )
         print("[WARNING] " + result["warning"])
     return result

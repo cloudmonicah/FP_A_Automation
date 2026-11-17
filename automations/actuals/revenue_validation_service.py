@@ -48,7 +48,8 @@ MEDIA_YTD_TAB = "Year to Date Summary"
 
 def resolve_worksheet(path, wanted):
     """Exact worksheet name in the .twb: exact, then case-insensitive, then
-    a name that ends with / contains ``wanted`` (e.g. 'MEDIA - Year to Date Summary')."""
+    a name that ends with / contains ``wanted`` (e.g. 'MEDIA - Year to Date Summary').
+    """
     names = [
         w.get("name", "")
         for w in ET.parse(path).getroot().findall("./worksheets/worksheet")
@@ -102,7 +103,9 @@ def _lookup(company, fs_line):
     for route in INDIVIDUAL_REVENUE_MAPPINGS:
         if route["company"] == company and route["fs_line"] == fs_line:
             if not route.get("lookup"):
-                raise ValueError(f"No Tableau row lookup configured for {company} / {fs_line}.")
+                raise ValueError(
+                    f"No Tableau row lookup configured for {company} / {fs_line}."
+                )
             return dict(route["lookup"])
     raise ValueError(f"No individual Revenue mapping for {company} / {fs_line}.")
 
@@ -480,13 +483,23 @@ def source_values(label, rows):
             }
         }
     if label == "Corporate":
-        aliv = unique(rows, **{"Company": "ALIV", "GL Account Mapping": "Total"})
+        aliv_other = [
+            r
+            for r in rows
+            if canonical(r.get("Company")) == "ALIV"
+            and canonical(r.get("GL Account Mapping")) == "OTHER REVENUE"
+        ]
+        aliv = unique(rows, **{"Company": "ALIV", "GL Account Mapping": "Total"}) - sum(
+            number(r["_actual"])
+            for r in aliv_other
+            if str(r.get("_actual") or "").strip()
+        )
         total = unique(rows, **{"Company": "CBL", "GL Account Mapping": "Total"})
         oneoff = unique(
             rows, **{"Company": "CBL", "GL Account Mapping": "CORPORATE ONE OFF"}
         )
         return {
-            "ALIV": {"Corporate": aliv},
+            "ALIV": {"Corporate": aliv_other},
             "CBL": {
                 "Corporate - Recurring": total - oneoff,
                 "Corporate - One off": oneoff,
@@ -714,17 +727,17 @@ def run_live_revenue_validation(
             if basis == "YTD":
                 try:
                     targets = [
-                        (label, resolve_worksheet(source, MEDIA_YTD_TAB))
-                        if label == "CBL Media"
-                        else (label, tab)
+                        (
+                            (label, resolve_worksheet(source, MEDIA_YTD_TAB))
+                            if label == "CBL Media"
+                            else (label, tab)
+                        )
                         for label, tab in targets
                     ]
                 except Exception as exc:
                     for label, _ in targets:
                         for company in AFFECTED_COMPANIES[label]:
-                            notes[basis][company].append(
-                                f"{label}: {explain(exc)}"
-                            )
+                            notes[basis][company].append(f"{label}: {explain(exc)}")
                     continue
             opened = False
             try:
@@ -732,16 +745,18 @@ def run_live_revenue_validation(
                 # save it; no temporary copy is made.
                 try:
                     filters = prepare_revenue_copy(
-                        source, source, [tab for _, tab in targets], closed_period, basis
+                        source,
+                        source,
+                        [tab for _, tab in targets],
+                        closed_period,
+                        basis,
                     )
                 except Exception as exc:
                     if key not in OPTIONAL_KEYS:
                         raise
                     for label, _ in targets:
                         for company in AFFECTED_COMPANIES[label]:
-                            notes[basis][company].append(
-                                f"{label}: {explain(exc)}"
-                            )
+                            notes[basis][company].append(f"{label}: {explain(exc)}")
                     continue
                 filters_used[(basis, source.name)] = filters
                 print(f"Revenue {basis}: saved {source.name} | {filters}", flush=True)
@@ -776,7 +791,11 @@ def run_live_revenue_validation(
                         append_crosstab(
                             audit,
                             [
-                                {k: v for k, v in record.items() if not k.startswith("_")}
+                                {
+                                    k: v
+                                    for k, v in record.items()
+                                    if not k.startswith("_")
+                                }
                                 for record in rows
                             ],
                             source=source,
@@ -802,9 +821,7 @@ def run_live_revenue_validation(
                     except Exception as exc:
                         _clear_open_menus()
                         for company in AFFECTED_COMPANIES[label]:
-                            notes[basis][company].append(
-                                f"{label}: {explain(exc)}"
-                            )
+                            notes[basis][company].append(f"{label}: {explain(exc)}")
             finally:
                 if opened:
                     closer(tableau_workbook_path=str(source))
