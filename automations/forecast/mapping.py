@@ -286,7 +286,7 @@ FORECAST_ROUTES = [
         "validation_filter_note": "ROAMING subdepartment; company filter must be confirmed",
     },
     {
-        "tableau_worksheet": "ALIV ALIV Business",
+        "tableau_worksheet": "ALIV ALIV Business (MARKETING)",
         "workbook": "FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx",
         "excel_sheet": "Marketing - B2B (ALIV)",
         "individual_tableau_folder": workbook_path("OPEX"),
@@ -296,6 +296,17 @@ FORECAST_ROUTES = [
         "company_filter": "ALIV",
         "validation_status": "confirmed",
     },
+    {
+            "tableau_worksheet": "CBL ALIV Business (MARKETING)",
+            "workbook": "FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx",
+            "excel_sheet": "Marketing - B2B (CBL)",
+            "individual_tableau_folder": workbook_path("OPEX"),
+            "category": "OPEX",
+            "individual_tableau_workbook": "Group Marketing & Sponsorships_ALL Departments.twb",
+            "individual_tableau_worksheet": "Monthly Forecast",
+            "company_filter": "CBL",
+            "validation_status": "confirmed",
+        },
     {
         "tableau_worksheet": "CBL Head Office",
         "workbook": "FY27 OPEX CBL Head Office_Aug Forecast.xlsx",

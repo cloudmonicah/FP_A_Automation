@@ -227,7 +227,6 @@ SELECTIONS = {
                 'ROAMING',
             ],
         },
-        # Not checkable in the individual tab's rows: Type (include 4)
     },
     ('FY27 OPEX Consumer Marketing & Product Development', 'Marketing - B2B (ALIV)'): {
         "individual_tableau_workbook": 'Group Marketing & Sponsorships_ALL Departments.twb',
@@ -241,8 +240,20 @@ SELECTIONS = {
                 'CORPORATE SALES',
             ],
         },
-        # Not checkable in the individual tab's rows: Type (include 4)
     },
+     ('FY27 OPEX Consumer Marketing & Product Development', 'Marketing - B2B (CBL)'): {
+            "individual_tableau_workbook": 'Group Marketing & Sponsorships_ALL Departments.twb',
+            "individual_tableau_worksheet": 'Monthly Forecast',
+            "validation_status": "confirmed",
+            "individual_include": {
+                'Company': [
+                    'CBL',
+                ],
+                'GL FS Category': [
+                    'CORPORATE SALES',
+                ],
+            },
+        },
     ('FY27 OPEX ALIV Head Office', 'Aliv Head Office'): {
         "individual_tableau_workbook": 'ALIV Head Office_John Gomez.twb',
         "individual_tableau_worksheet": 'Monthly Forecast',
