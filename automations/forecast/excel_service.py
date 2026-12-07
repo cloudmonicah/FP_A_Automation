@@ -178,14 +178,19 @@ def parse_forecast_filename(
     }
 
 
-def find_latest_unique_forecast_workbooks(
+def find_previous_month_forecast_workbooks(
     source_folder: str | Path,
     fiscal_year: str,
     forecast_month: int,
-) -> list[dict]:
+) -> tuple[list[dict], list[dict]]:
     """
-    Find the latest available workbook for each forecast family
-    before the selected target month.
+    Find each family's workbook for the month just before the target month.
+
+    Only that month is used. A family with no file for that month gets no new
+    workbook (it is not rebuilt from an older month); those families are
+    returned as the second list so they can be reported.
+
+    Returns (workbooks to copy, families with no previous-month file).
     """
 
     source_path = Path(source_folder)
@@ -203,8 +208,10 @@ def find_latest_unique_forecast_workbooks(
         )
 
     target_fiscal_position = FISCAL_MONTH_ORDER[forecast_month]
+    previous_month = get_previous_month(forecast_month)
 
-    workbook_families: dict[str, list[dict]] = {}
+    previous: dict[str, dict] = {}
+    older: dict[str, dict] = {}
 
     for file_path in source_path.glob("*.xls*"):
 
@@ -218,44 +225,44 @@ def find_latest_unique_forecast_workbooks(
 
         file_fiscal_position = FISCAL_MONTH_ORDER[parsed["month"]]
 
-        # Do not use the target month or a later fiscal month
-        # as the source.
+        # Never use the target month or a later fiscal month.
         if file_fiscal_position >= target_fiscal_position:
             continue
 
-        workbook_families.setdefault(
-            parsed["family"],
-            [],
-        ).append(parsed)
+        family = parsed["family"]
 
-    if not workbook_families:
+        if parsed["month"] == previous_month:
+            previous[family] = parsed
+            continue
+
+        latest = older.get(family)
+        if latest is None or file_fiscal_position > FISCAL_MONTH_ORDER[latest["month"]]:
+            older[family] = parsed
+
+    if not previous:
         raise FileNotFoundError(
             f"No valid {fiscal_year} forecast workbooks "
-            f"were found before "
-            f"{MONTH_ABBR[forecast_month]} in "
+            f"were found for "
+            f"{MONTH_ABBR[previous_month]} in "
             f"{source_path}"
         )
 
-    latest_workbooks: list[dict] = []
+    workbooks = sorted(previous.values(), key=lambda item: item["family"].lower())
 
-    expected_previous_month = get_previous_month(forecast_month)
+    not_created = sorted(
+        (
+            {
+                "family": family,
+                "latest_month": info["month_abbr"],
+                "latest_file": info["file"].name,
+            }
+            for family, info in older.items()
+            if family not in previous
+        ),
+        key=lambda item: item["family"].lower(),
+    )
 
-    for family, candidates in workbook_families.items():
-
-        latest = max(
-            candidates,
-            key=lambda item: FISCAL_MONTH_ORDER[item["month"]],
-        )
-
-        latest["is_expected_previous_month"] = (
-            latest["month"] == expected_previous_month
-        )
-
-        latest_workbooks.append(latest)
-
-    latest_workbooks.sort(key=lambda item: item["family"].lower())
-
-    return latest_workbooks
+    return workbooks, not_created
 
 
 # ============================================================
@@ -303,73 +310,199 @@ def forecast_type_for(fiscal_year: str, forecast_month: int, forecast_year: int)
     return f"{fiscal_year} Forecast_{forecast_month:02d}{forecast_year}"
 
 
-def update_forecast_workbook(
+def shift_table_ranges(ws, at_row: int, delta: int) -> None:
+    """Keep Excel Tables and the sheet's filter in step with added/removed rows.
+
+    openpyxl moves cells when rows are inserted or deleted but leaves Table and
+    AutoFilter ranges where they were. delta > 0: that many rows were inserted
+    at at_row. delta < 0: that many rows were deleted starting at at_row.
+    """
+    from openpyxl.utils.cell import range_boundaries
+
+    def shifted(ref: str | None) -> str | None:
+        if not ref:
+            return ref
+        min_col, min_row, max_col, max_row = range_boundaries(ref)
+        if delta > 0:
+            if min_row >= at_row:
+                min_row, max_row = min_row + delta, max_row + delta
+            elif at_row <= max_row + 1:
+                max_row += delta
+        else:
+            count = -delta
+            last_deleted = at_row + count - 1
+            if min_row > last_deleted:
+                min_row, max_row = min_row - count, max_row - count
+            elif max_row >= at_row:
+                # Rows of the range that survive: those above and below the cut.
+                survivors = max(0, at_row - min_row) + max(0, max_row - last_deleted)
+                min_row = min(min_row, at_row)
+                max_row = min_row + max(survivors, 1) - 1
+        return f"{get_column_letter(min_col)}{min_row}:{get_column_letter(max_col)}{max_row}"
+
+    if not delta:
+        return
+    for table in ws.tables.values():
+        table.ref = shifted(table.ref)
+        if table.autoFilter is not None and table.autoFilter.ref:
+            table.autoFilter.ref = table.ref
+    if ws.auto_filter.ref:
+        ws.auto_filter.ref = shifted(ws.auto_filter.ref)
+
+
+def _lenient_structure(ws, header_row: int, forecast_column: int) -> dict:
+    """The heading row's Forecast Type, account, month and total columns,
+    without requiring all twelve months (used only to blank a tab)."""
+    headers = {}
+    month_cols = {}
+    for col in range(1, ws.max_column + 1):
+        value = ws.cell(header_row, col).value
+        key = _s4norm(value)
+        if key:
+            headers.setdefault(key, col)
+        month = _s4_month(value)
+        if month is not None and month not in month_cols:
+            month_cols[month] = col
+    desc_cols = {}
+    for field, aliases in EXCEL_ALIASES.items():
+        for header, col in headers.items():
+            if header in aliases:
+                desc_cols[field] = col
+                break
+    total_col = next((col for h, col in headers.items() if h in {"grand total", "total"}), None)
+    return {
+        "header_row": header_row,
+        "forecast_type_column": forecast_column,
+        "descriptive_columns": desc_cols,
+        "month_columns": month_cols,
+        "grand_total_column": total_col,
+    }
+
+
+def blank_forecast_sheet(ws, forecast_type: str) -> dict:
+    """
+    Turn one forecast tab into an empty template for the new month.
+
+    Kept: everything above and including the heading row, one blank line with
+    the new Forecast Type in its Forecast Type column and its formulas (the
+    row's Grand Total), and the total row with its SUM formulas, re-pointed at
+    that blank line. Every other line is removed, and Tables and filters are
+    shrunk to match. Step 4 later pastes Tableau's lines over the blank line
+    and the totals follow them.
+
+    Returns {"blanked": bool, "reason": str, "lines_removed": int}.
+    """
+
+    header_row, forecast_column = find_header(ws, {"forecast type"})
+    if header_row is None or forecast_column is None:
+        return {"blanked": False, "reason": "Forecast Type not found", "lines_removed": 0}
+
+    try:
+        structure = _s4_structure(ws)
+    except PlainLanguageError:
+        # Not the full Jul-Jun layout: still blank it, using whatever month and
+        # total columns the heading row has.
+        structure = _lenient_structure(ws, header_row, forecast_column)
+
+    first, last, total_row = _detail_range(ws, structure)
+    if last < first:
+        # No lines under the headings: nothing to clear.
+        last = first - 1
+
+    month_cols = structure["month_columns"]
+    gt_col = structure["grand_total_column"]
+    ft_col = structure["forecast_type_column"]
+    full_year = len(month_cols) == 12
+
+    # The blank line keeps the first line's formulas (taken from the first line
+    # that has a Grand Total formula, so the row total survives even when the
+    # first line was typed over).
+    template_row = first
+    for row in range(first, last + 1):
+        if gt_col and is_formula(ws.cell(row, gt_col).value):
+            template_row = row
+            break
+    from openpyxl.formula.translate import Translator
+
+    kept_formulas = {}
+    for col in range(1, ws.max_column + 1):
+        value = ws.cell(template_row, col).value
+        if is_formula(value) and col not in month_cols.values():
+            origin = f"{get_column_letter(col)}{template_row}"
+            target = f"{get_column_letter(col)}{first}"
+            kept_formulas[col] = Translator(value, origin=origin).translate_formula(target)
+
+    # Merged cells inside the lines would break when the rows go.
+    for merged in list(ws.merged_cells.ranges):
+        if merged.max_row > first and merged.min_row <= max(last, first):
+            ws.unmerge_cells(str(merged))
+
+    removed = max(0, last - first)
+    if removed:
+        ws.delete_rows(first + 1, amount=removed)
+        shift_table_ranges(ws, first + 1, -removed)
+        if total_row is not None:
+            total_row -= removed
+
+    # The blank line: Forecast Type, the row's formulas, nothing else.
+    for col in range(1, ws.max_column + 1):
+        ws.cell(first, col).value = kept_formulas.get(col)
+    ws.cell(first, ft_col).value = forecast_type
+    if gt_col and full_year and not is_formula(ws.cell(first, gt_col).value):
+        refs = [f"{get_column_letter(month_cols[m])}{first}" for m in FISCAL_MONTH_ORDER]
+        ws.cell(first, gt_col).value = "=SUM(" + ",".join(refs) + ")"
+
+    # The total row: column totals pointed at the blank line.
+    if total_row is not None:
+        for col in (*month_cols.values(), *([gt_col] if gt_col else [])):
+            letter = get_column_letter(col)
+            ws.cell(total_row, col).value = f"=SUM({letter}{first}:{letter}{first})"
+
+    return {"blanked": True, "reason": "", "lines_removed": removed}
+
+
+def prepare_blank_forecast_workbook(
     workbook_path: str | Path,
     target_fiscal_year: str,
     forecast_month: int,
     forecast_year: int,
 ) -> dict:
     """
-    Prepare an existing forecast workbook for the selected
-    monthly forecast cycle.
+    Make a copied forecast workbook an empty template for the selected month.
 
-    At this stage we intentionally update only Forecast Type.
+    Every tab with a Forecast Type heading is blanked (see blank_forecast_sheet):
+    headings, one blank line with the new Forecast Type, and the row and column
+    total formulas are kept; last month's lines are removed. Tabs without a
+    Forecast Type heading are left as they are and listed in skipped_sheets.
 
-    Monthly values, formulas, formatting and workbook structure
-    are preserved.
+    Returns the counts plus "kept_formulas": the formulas the saved file should
+    hold, so the caller can check they came through the save.
     """
 
     workbook_path = Path(workbook_path)
-
     workbook = open_workbook_for_edit(workbook_path)
-
     forecast_type_value = forecast_type_for(target_fiscal_year, forecast_month, forecast_year)
 
     worksheets_updated = 0
-    forecast_values_updated = 0
+    lines_removed = 0
     skipped_sheets: list[str] = []
+    kept_formulas: dict[str, dict[str, str]] = {}
 
     try:
-
         for worksheet in workbook.worksheets:
-
-            header_row, forecast_column = find_header(
-                worksheet,
-                {
-                    "forecast type",
-                },
-            )
-
-            if header_row is None or forecast_column is None:
-                skipped_sheets.append(f"{worksheet.title}: " "Forecast Type not found")
-                continue
-
-            rows_updated = 0
-
-            for row_index in range(
-                header_row + 1,
-                worksheet.max_row + 1,
-            ):
-                cell = worksheet.cell(
-                    row=row_index,
-                    column=forecast_column,
-                )
-
-                if is_formula(cell.value):
-                    continue
-
-                current_value = normalize_text(cell.value)
-
-                if not current_value:
-                    continue
-
-                if "forecast" in current_value:
-                    cell.value = forecast_type_value
-                    rows_updated += 1
-
-            if rows_updated > 0:
+            result = blank_forecast_sheet(worksheet, forecast_type_value)
+            if result["blanked"]:
                 worksheets_updated += 1
-                forecast_values_updated += rows_updated
+                lines_removed += result["lines_removed"]
+            else:
+                skipped_sheets.append(f"{worksheet.title}: {result['reason']}")
+
+            kept_formulas[worksheet.title] = {
+                cell.coordinate: cell.value
+                for row in worksheet.iter_rows()
+                for cell in row
+                if is_formula(cell.value)
+            }
 
         workbook.save(workbook_path)
 
@@ -378,9 +511,12 @@ def update_forecast_workbook(
 
     return {
         "worksheets_updated": worksheets_updated,
-        "forecast_values_updated": forecast_values_updated,
+        # One Forecast Type cell per blanked tab.
+        "forecast_values_updated": worksheets_updated,
+        "lines_removed": lines_removed,
         "forecast_type": forecast_type_value,
         "skipped_sheets": skipped_sheets,
+        "kept_formulas": kept_formulas,
     }
 
 
@@ -504,11 +640,12 @@ def create_forecast_refresh(
     Create the next month's forecast workbooks.
 
     Process:
-        1. Find latest workbook for each family.
-        2. Copy it to the output folder.
-        3. Rename it for the selected month.
-        4. Update Forecast Type.
-        5. Verify existing formulas were preserved.
+        1. Find each family's workbook for the previous month (only that
+           month; a family without one gets no new workbook).
+        2. Copy it to the output folder, renamed for the selected month.
+        3. Blank every tab: keep headings, one line with the new Forecast
+           Type, and the row/column total formulas; remove last month's lines.
+        4. Verify the kept formulas are in the saved file.
     """
 
     source_path = Path(source_folder)
@@ -538,7 +675,7 @@ def create_forecast_refresh(
 
     target_month_abbr = MONTH_ABBR[forecast_month]
 
-    selected_workbooks = find_latest_unique_forecast_workbooks(
+    selected_workbooks, not_created = find_previous_month_forecast_workbooks(
         source_folder=source_path,
         fiscal_year=fiscal_year,
         forecast_month=forecast_month,
@@ -568,7 +705,6 @@ def create_forecast_refresh(
 
     formula_audits: list[dict] = []
     sources_used: list[dict] = []
-    older_sources: list[dict] = []
     warnings: list[dict] = []
 
     worksheets_updated = 0
@@ -611,10 +747,9 @@ def create_forecast_refresh(
                 continue
 
             # ----------------------------------------------
-            # Capture formulas and charts before copying.
+            # Count charts before copying.
             # ----------------------------------------------
 
-            source_formulas = get_formula_cells(source_file)
             source_charts = chart_count(source_file)
 
             # ----------------------------------------------
@@ -623,7 +758,7 @@ def create_forecast_refresh(
 
             shutil.copy2(source_file, building)
 
-            result = update_forecast_workbook(
+            result = prepare_blank_forecast_workbook(
                 workbook_path=building,
                 target_fiscal_year=fiscal_year,
                 forecast_month=forecast_month,
@@ -631,13 +766,15 @@ def create_forecast_refresh(
             )
 
             # ----------------------------------------------
-            # Confirm formulas survived the creation step.
+            # Confirm the kept formulas (row and column
+            # totals, and any other formulas on the blank
+            # line) are in the saved file.
             # ----------------------------------------------
 
             destination_formulas = get_formula_cells(building)
 
             formula_audit = compare_formula_preservation(
-                source_formulas=source_formulas,
+                source_formulas=result["kept_formulas"],
                 destination_formulas=destination_formulas,
             )
             charts_lost = source_charts - chart_count(building)
@@ -705,16 +842,6 @@ def create_forecast_refresh(
                 }
             )
 
-            if not workbook_info["is_expected_previous_month"]:
-                older_sources.append(
-                    {
-                        "family": family,
-                        "source_file": source_file.name,
-                        "source_month": source_month_abbr,
-                        "expected_month": expected_source_month_abbr,
-                    }
-                )
-
         except Exception as exc:
 
             failed.append(
@@ -745,7 +872,8 @@ def create_forecast_refresh(
         "skipped_files": skipped,
         "failures": failed,
         "sources_used": sources_used,
-        "older_sources": older_sources,
+        # Families with no file for the previous month: no new workbook made.
+        "not_created": not_created,
         "warnings": warnings,
         "formula_audits": formula_audits,
     }
@@ -1417,10 +1545,15 @@ def populate_forecast_sheet_from_tableau_rows(
                     template[col] = value
 
         difference = new_count - old_count
+        # Tables and the filter grow/shrink with the lines (openpyxl leaves
+        # their ranges behind otherwise).
         if difference > 0:
-            ws.insert_rows(old_last + 1 if old_count else first, amount=difference)
+            at = old_last + 1 if old_count else first
+            ws.insert_rows(at, amount=difference)
+            shift_table_ranges(ws, at, difference)
         elif difference < 0:
             ws.delete_rows(first + new_count, amount=abs(difference))
+            shift_table_ranges(ws, first + new_count, difference)
 
         last = first + new_count - 1
         pasted_months = {month_cols[m] for m in tableau_months}

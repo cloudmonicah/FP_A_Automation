@@ -31,16 +31,28 @@ def _run(source, out, mode="skip"):
     return create_forecast_refresh(source, out, "FY27", 10, 2026, overwrite_mode=mode)
 
 
-def test_creates_every_family_and_reports_older_sources(folders):
+def test_only_last_months_files_are_used(folders):
+    """IT has an Aug file but no Sep file, so no Oct file is made for it."""
     source, out = folders
     result = _run(source, out)
-    assert result["files_created"] == 3 and not result["failures"]
+    assert result["files_created"] == 2 and not result["failures"]
     assert sorted(p.name for p in out.iterdir()) == [
         "FY27 OPEX HR_Oct Forecast.xlsx",
-        "FY27 OPEX IT_Oct Forecast.xlsx",
         "FY27 OPEX Legal_Oct Forecast.xlsx",
     ]
-    assert [item["family"] for item in result["older_sources"]] == ["FY27 OPEX IT"]
+    assert result["not_created"] == [
+        {"family": "FY27 OPEX IT", "latest_month": "Aug", "latest_file": "FY27 OPEX IT_Aug Forecast.xlsx"}
+    ]
+
+
+def test_no_files_for_last_month_is_an_error(tmp_path):
+    source, out = tmp_path / "Sep", tmp_path / "Oct"
+    _workbook(source / "FY27 OPEX IT_Aug Forecast.xlsx", "FY27 Forecast_082026")
+    with pytest.raises(FileNotFoundError) as error:
+        _run(source, out)
+    message = friendly(error.value)
+    assert "No FY27 Sep forecast workbooks were found" in message
+    assert not out.exists() or not any(out.iterdir())
 
 
 def test_cancel_changes_nothing_when_files_exist(folders):
@@ -51,7 +63,7 @@ def test_cancel_changes_nothing_when_files_exist(folders):
     before = legal.read_bytes()
     with pytest.raises(ForecastFilesExistError) as error:
         _run(source, out, "cancel")
-    assert "2 of this month's forecast files already exist" in str(error.value)
+    assert "1 of this month's forecast files already exist" in str(error.value)
     assert not (out / "FY27 OPEX HR_Oct Forecast.xlsx").exists()  # nothing was created
     assert legal.read_bytes() == before
     assert friendly(error.value) == str(error.value)  # shown as written
@@ -61,7 +73,7 @@ def test_skip_keeps_existing_files(folders):
     source, out = folders
     _run(source, out)
     result = _run(source, out, "skip")
-    assert result["files_created"] == 0 and len(result["skipped_files"]) == 3
+    assert result["files_created"] == 0 and len(result["skipped_files"]) == 2
 
 
 @pytest.mark.parametrize(
@@ -69,7 +81,7 @@ def test_skip_keeps_existing_files(folders):
     [
         (ValueError("July is the initial fiscal-year forecast month. Use Initial Forecast Month Setup to create July."),
          "Initial Budget Setup"),
-        (FileNotFoundError(r"No valid FY27 forecast workbooks were found before Oct in C:\Forecast\Sep"),
+        (FileNotFoundError(r"No valid FY27 forecast workbooks were found for Sep in C:\Forecast\Sep"),
          r"C:\Forecast\Sep"),
         (FileNotFoundError(r"Forecast source folder not found: C:\Forecast\Sep"),
          r"Previous Forecast Folder was not found: C:\Forecast\Sep"),
@@ -101,7 +113,7 @@ def test_a_failed_workbook_leaves_nothing_behind(folders):
     assert not (out / "FY27 OPEX Bad_Oct Forecast.xlsx").exists()
     assert _leftovers(out) == []
     # A later "skip" run must not find a broken file to keep.
-    assert _run(source, out)["files_skipped"] == 3
+    assert _run(source, out)["files_skipped"] == 2
 
 
 def test_replace_keeps_last_runs_file_if_the_new_one_fails(folders):
@@ -124,8 +136,8 @@ def test_replace_recreates_the_file(folders):
     wb.active["B2"] = "edited"
     wb.save(target)
     result = _run(source, out, "replace")
-    assert result["files_created"] == 3
-    assert load_workbook(target).active["B2"].value == "6000"
+    assert result["files_created"] == 2
+    assert load_workbook(target).active["B2"].value is None  # blank again
 
 
 def test_forecast_type_is_set_to_the_selected_month(folders):
@@ -133,7 +145,8 @@ def test_forecast_type_is_set_to_the_selected_month(folders):
     _run(source, out)
     ws = load_workbook(out / "FY27 OPEX Legal_Oct Forecast.xlsx").active
     assert ws["A2"].value == "FY27 Forecast_102026"
-    assert ws["D2"].value == "=SUM(C2:C2)"
+    assert ws["B2"].value is None and ws["C2"].value is None  # last month's line is gone
+    assert ws["D2"].value == "=SUM(C2:C2)"  # the row total formula stays
 
 
 def _xlsm(path):
@@ -171,7 +184,7 @@ def test_xlsb_files_fail_with_a_plain_message(folders):
     result = _run(source, out)
     (failure,) = result["failures"]
     assert "save it as .xlsx" in failure["error"]
-    assert result["files_created"] == 3
+    assert result["files_created"] == 2
 
 
 def test_a_workbook_without_forecast_type_is_flagged(folders):
@@ -180,7 +193,7 @@ def test_a_workbook_without_forecast_type_is_flagged(folders):
     wb.active.append(["GL Account", "Jul"])
     wb.save(source / "FY27 OPEX Plain_Sep Forecast.xlsx")
     result = _run(source, out)
-    assert result["files_created"] == 4
+    assert result["files_created"] == 3
     assert result["warnings"] == [
         {"file": "FY27 OPEX Plain_Oct Forecast.xlsx",
          "problems": ["no Forecast Type cells were found to update"]}

@@ -32,11 +32,12 @@ _rule(
     "Setup, not on this page. Pick another month.",
 )
 _rule(
-    r"No valid (?P<fy>FY\d\d) forecast workbooks were found before (?P<m>\w+) in (?P<p>.+)",
+    r"No valid (?P<fy>FY\d\d) forecast workbooks were found for (?P<m>\w+) in (?P<p>.+)",
     lambda m, t: (
-        f"No {m.group('fy')} forecast workbooks from before {m.group('m')} were found "
-        f"in the Previous Forecast Folder ({m.group('p').strip()}). Check the folder, "
-        'and that file names look like "FY27 OPEX Legal_Sep Forecast.xlsx".'
+        f"No {m.group('fy')} {m.group('m')} forecast workbooks were found in the "
+        f"Previous Forecast Folder ({m.group('p').strip()}). New files are only made "
+        f"from last month's files. Check the folder, and that file names look like "
+        f'"FY27 OPEX Legal_{m.group("m")} Forecast.xlsx".'
     ),
 )
 _rule(

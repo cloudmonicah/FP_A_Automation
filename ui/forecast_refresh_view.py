@@ -772,7 +772,7 @@ class ForecastRefreshView(tb.Frame):
 
         failures = excel.get("failures") or []
         skipped = excel.get("skipped_files") or []
-        older = excel.get("older_sources") or []
+        not_created = excel.get("not_created") or []
         warnings = excel.get("warnings") or []
 
         lines = [
@@ -794,9 +794,17 @@ class ForecastRefreshView(tb.Frame):
                 "Existing files were kept as they are (Existing Files = \"skip\"). "
                 "Choose \"replace\" to recreate them.",
             ]
-        if older:
-            lines += ["", f"No {excel.get('expected_source_month')} file was found for these, so an older month was used:"]
-            lines += [f"  - {item['family']} ({item['source_month']})" for item in older[:8]]
+        if not_created:
+            lines += [
+                "",
+                f"No {excel.get('expected_source_month')} file was found for these, so no "
+                f"{excel.get('target_month')} file was made:",
+            ]
+            lines += [
+                f"  - {item['family']} (latest is {item['latest_month']})" for item in not_created[:8]
+            ]
+            if len(not_created) > 8:
+                lines.append(f"  ...and {len(not_created) - 8} more (see the log).")
         if warnings:
             lines += ["", "Check these before continuing:"]
             lines += [
@@ -813,7 +821,7 @@ class ForecastRefreshView(tb.Frame):
             "Tableau is opening. When it has finished loading and refreshing, click "
             "Update for each category under step 2.",
         ]
-        (messagebox.showwarning if failures or older or warnings else messagebox.showinfo)(
+        (messagebox.showwarning if failures or not_created or warnings else messagebox.showinfo)(
             "Forecast Workbooks Created",
             "\n".join(lines),
             parent=self.winfo_toplevel(),
