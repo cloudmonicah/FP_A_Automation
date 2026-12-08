@@ -613,24 +613,6 @@ SELECTIONS = {
         },
         # Not checkable in the individual tab's rows: GL Business Code (include 8), GL FS Category (include 24)
     },
-    ('FY27 CBL DTH COSTS', 'CBL'): {
-        "individual_tableau_workbook": 'Group Direct Costs_Consumer Product Development.twb',
-        "individual_tableau_worksheet": 'CBL Group Direct Cost Forecast',
-        "validation_status": "confirmed",
-        "individual_include": {
-            'Company': [
-                'CBL',
-            ],
-            'GL Account Mapping': [
-                '',
-                'DTH',
-                'INTERCONNECT COST',
-                'PAYABLES AND ACCRUALS',
-                'SMART HOME PRODUCTS COST',
-            ],
-        },
-        # Not checkable in the individual tab's rows: GL Business Code (include 6), GL FS Category (include 24)
-    },
     ('FY27 CBL DIRECT COSTS PBX SERVICE FEES', 'CBL'): {
         "individual_tableau_workbook": 'Group_Direct Costs_Aliv Business.twb',
         "individual_tableau_worksheet": 'Group Direct Cost Forecast',

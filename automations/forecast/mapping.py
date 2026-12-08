@@ -671,18 +671,6 @@ FORECAST_ROUTES = [
         "validation_filter_note": "Finance commissions/service fees; duplicate consolidated source requires workbook-specific handling",
     },
     {
-        "tableau_worksheet": "CBL Direct Cost (CONSUMER SOLUTIONS) Forecast Excl Media",
-        "workbook": "FY27 CBL DTH COSTS_Aug Forecast.xlsx",
-        "excel_sheet": "CBL",
-        "individual_tableau_folder": workbook_path("Direct Cost"),
-        "category": "Direct Cost",
-        "individual_tableau_workbook": "Group Direct Costs_Consumer Product Development.twb",
-        "individual_tableau_worksheet": "Group Direct Cost Forecast ",
-        "company_filter": "CBL",
-        "validation_status": "needs_filter",
-        "validation_filter_note": "DTH / Consumer Solutions",
-    },
-    {
         "tableau_worksheet": "CBL Direct Cost (CORPORATE) - CLOUD_PBX Forecast",
         "workbook": "FY27 CBL DIRECT COSTS PBX SERVICE FEES_Aug Forecast.xlsx",
         "excel_sheet": "CBL",
