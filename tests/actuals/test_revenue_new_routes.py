@@ -41,8 +41,8 @@ def test_finance_view_month_columns_sum_for_ytd():
     )
     rows = parse_capture(text, "YTD", AUG)
     result = source_values("CBL Finance View", rows)
-    assert result["CBL"]["Other"] == 2090 + 3959
-    assert result["CBL"]["MSA-ALIV"] == 1098554 + 1097582
+    # MSA-ALIV now comes from the MSA REVENUE workbook, not the Finance View.
+    assert result == {"CBL": {"Other": 2090 + 3959}}
 
 
 def test_aliv_other_from_rollup_sums_months():
@@ -80,15 +80,3 @@ def test_media_revenue_subtotal_sums_month_actual_ytd():
     text = _tsv(h1, h2, *body)
     rows = parse_capture(text, "YTD", AUG)
     assert source_values("CBL Media", rows) == {"CBL": {"Media": 115398.0 + 112164.0}}
-
-
-def test_aliv_finance_view_other_total_row():
-    text = _tsv(
-        ["GL FS Revenue by Type", "GL FS IS Breakdown", "GL Sub Account Description", "Jul-26", "Aug-26"],
-        ["CONSUMER", "WEEKLY PREPAY PLANS", "AUTO RENEWAL", "", "5"],
-        ["", "Total", "", "7,121,019", "6,891,857"],
-        ["OTHER REVENUE", "OTHER REVENUE", "OTHER REVENUE", "11,208", "19,200"],
-        ["", "Total", "", "11,208", "19,200"],
-    )
-    rows = parse_capture(text, "YTD", AUG)
-    assert source_values("ALIV Finance View", rows) == {"ALIV": {"Other": 30408.0}}

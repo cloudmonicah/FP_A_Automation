@@ -1296,6 +1296,9 @@ class ActualsValidationView(tb.Frame):
                     "media": str(
                         group_path.parent / "Cable Bahamas Group_MEDIA REVENUE.twb"
                     ),
+                                        "msa": str(
+                        group_path.parent / "Cable Bahamas Group_MSA REVENUE.twb"
+                    ),
                 }
                 result = run_live_revenue_validation(
                     aliv_fs_path=aliv_fs_path,

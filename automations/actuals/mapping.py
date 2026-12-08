@@ -756,7 +756,6 @@ INDIVIDUAL_REVENUE_MAPPINGS = [
         "fs_line": "Other",
         "individual_tableau_workbook": REVENUE_FINANCE_WORKBOOK,
         "individual_tableau_worksheet": "ALIV Monthly Revenue Forecast",
-        # Total row of the OTHER REVENUE type. YTD = sum of the month columns.
         "lookup": {
             "GL FS Revenue by Type": "OTHER REVENUE",
             "GL FS IS Breakdown": "Total",

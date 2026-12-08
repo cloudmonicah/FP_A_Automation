@@ -19,10 +19,23 @@ SOURCES = [
         "ALIV RESIDENTIAL REVENUE Detail - Monthly Actual v Budget YTD",
     ),
     ("consumer", "CBL Consumer", "CBL RESIDENTIAL REVENUE SUMMARY - Monthly Actuals"),
+    # ALIV Corporate = ALIV Total minus OTHER REVENUE on this tab.
     (
         "corporate",
-        "Corporate",
+        "ALIV Corporate",
+        "ALIV COMMERCIAL REVENUE DETAILS - Monthly Actuals",
+    ),
+    # CBL Corporate - Recurring / One off.
+    (
+        "corporate",
+        "CBL Corporate",
         "CBL & ALIV REVENUE SUMMARY - Month YTD Actual v Budget",
+    ),
+    # The intercompany sub accounts that are part of MSA-ALIV.
+    (
+        "corporate",
+        "CBL Intercompany",
+        "CBL COMMERCIAL REVENUE DETAILS - Monthly Actuals",
     ),
     ("group", "CBL Group", "CBL FS Rollup View Group Monthly Revenue YTD_SUMMARY"),
     # Consolidated ALIV "Other" = OTHER REVENUE on the ALIV FS Rollup view.
@@ -31,16 +44,21 @@ SOURCES = [
         "ALIV Group Other",
         "ALIV FS Rollup View_Monthly Revenue Forecast_Summary",
     ),
-    # Individual captures for CBL Government, Other and MSA-ALIV.
+    # Individual captures for CBL Government and Other.
     (
         "corporate",
         "CBL Government",
         "CBL COMMERCIAL REVENUE by Sub Account Description - Monthly Actual v Budget",
     ),
     ("finance", "CBL Finance View", "CBL Monthly Revenue Forecast"),
-    ("finance", "ALIV Finance View", "ALIV Monthly Revenue Forecast"),
     ("media", "CBL Media", "Monthly YTD Actual v Budget by Sub account"),
+    # MSA-ALIV individual = this tab's Grand Total + the intercompany sub accounts.
+    ("msa", "CBL MSA", "CBL COMMERCIAL REVENUE DETAILS - Monthly Actuals"),
 ]
+
+# Corporate workbook sub accounts (CBL COMMERCIAL REVENUE DETAILS tab) that are
+# added to the MSA REVENUE workbook total to make MSA-ALIV.
+MSA_INTERCOMPANY_SUB_ACCOUNTS = ("420007", "420008")
 
 # Media's YTD comes from a different worksheet than its Monthly capture.
 MEDIA_YTD_TAB = "Year to Date Summary"
@@ -48,8 +66,7 @@ MEDIA_YTD_TAB = "Year to Date Summary"
 
 def resolve_worksheet(path, wanted):
     """Exact worksheet name in the .twb: exact, then case-insensitive, then
-    a name that ends with / contains ``wanted`` (e.g. 'MEDIA - Year to Date Summary').
-    """
+    a name that ends with / contains ``wanted`` (e.g. 'MEDIA - Year to Date Summary')."""
     names = [
         w.get("name", "")
         for w in ET.parse(path).getroot().findall("./worksheets/worksheet")
@@ -75,24 +92,27 @@ def resolve_worksheet(path, wanted):
 INDIVIDUAL_ONLY_LABELS = {
     "CBL Government",
     "CBL Finance View",
-    "ALIV Finance View",
     "CBL Media",
+    "CBL Intercompany",
+    "CBL MSA",
 }
 
 # Sources that may be missing without stopping the whole run.
-OPTIONAL_KEYS = {"finance", "media"}
+OPTIONAL_KEYS = {"finance", "media", "msa"}
 
 # Companies a failed capture affects.
 AFFECTED_COMPANIES = {
     "ALIV Consumer": ("ALIV",),
     "CBL Consumer": ("CBL",),
-    "Corporate": ("ALIV", "CBL"),
+    "ALIV Corporate": ("ALIV",),
+    "CBL Corporate": ("CBL",),
+    "CBL Intercompany": ("CBL",),
     "CBL Group": ("CBL",),
     "ALIV Group Other": ("ALIV",),
     "CBL Government": ("CBL",),
     "CBL Finance View": ("CBL",),
-    "ALIV Finance View": ("ALIV",),
     "CBL Media": ("CBL",),
+    "CBL MSA": ("CBL",),
 }
 
 
@@ -103,9 +123,7 @@ def _lookup(company, fs_line):
     for route in INDIVIDUAL_REVENUE_MAPPINGS:
         if route["company"] == company and route["fs_line"] == fs_line:
             if not route.get("lookup"):
-                raise ValueError(
-                    f"No Tableau row lookup configured for {company} / {fs_line}."
-                )
+                raise ValueError(f"No Tableau row lookup configured for {company} / {fs_line}.")
             return dict(route["lookup"])
     raise ValueError(f"No individual Revenue mapping for {company} / {fs_line}.")
 
@@ -448,6 +466,80 @@ def unique(rows, **dimensions):
     return number(matches[0]["_actual"])
 
 
+def _sum_rows(rows, match):
+    """Add up the rows ``match`` accepts (blank cells add nothing)."""
+    return sum(
+        number(r["_actual"])
+        for r in rows
+        if match(r) and str(r.get("_actual") or "").strip()
+    )
+
+
+def _optional_unique(rows, **dimensions):
+    """Like unique(), but 0 when the row is not shown (no postings)."""
+    matches = [
+        r
+        for r in rows
+        if all(canonical(r.get(k)) == canonical(v) for k, v in dimensions.items())
+    ]
+    if not matches:
+        return 0.0
+    if len(matches) > 1:
+        raise ValueError(
+            f"Expected one Revenue subtotal for {dimensions}; found {len(matches)}."
+        )
+    value = str(matches[0].get("_actual") or "").strip()
+    return number(value) if value else 0.0
+
+
+def _company_total(rows, company):
+    """A company's Total row, with or without a GL Bus Code Name column.
+
+    With a Bus Code column every business code has its own Total row, so the
+    company total is the row whose Bus Code is "Total"."""
+    mine = [r for r in rows if canonical(r.get("Company")) == canonical(company)]
+    if any("GL Bus Code Name" in r for r in mine):
+        hits = [r for r in mine if canonical(r.get("GL Bus Code Name")) == "TOTAL"]
+    else:
+        hits = [r for r in mine if canonical(r.get("GL Account Mapping")) == "TOTAL"]
+    if len(hits) != 1:
+        raise ValueError(f"Expected one {company} Total row; found {len(hits)}.")
+    return number(hits[0]["_actual"])
+
+
+def _grand_total(rows, company):
+    hits = [r for r in rows if canonical(r.get("Company")) == "GRAND TOTAL"]
+    if len(hits) == 1:
+        return number(hits[0]["_actual"])
+    return _company_total(rows, company)
+
+
+def _sub_account(row):
+    """The GL Sub Segment code of a row ('420007'), whatever the column is called."""
+    for key, value in row.items():
+        if canonical(key).startswith("GL SUB SEGMENT"):
+            text = str(value or "").strip()
+            return text[:-2] if text.endswith(".0") else text
+    return None
+
+
+def combine_revenue_parts(parts):
+    """Lines built from more than one capture (individual values only).
+
+    ALIV Other = OTHER REVENUE on the Consumer tab + OTHER REVENUE on the
+    ALIV Commercial tab. MSA-ALIV = MSA REVENUE workbook total + the
+    intercompany sub accounts on the CBL Commercial tab. A line is left out
+    when any of its pieces was not captured."""
+    result = {"ALIV": {}, "CBL": {}}
+    aliv = parts.get("ALIV", {})
+    if "_other_consumer" in aliv and "_other_corporate" in aliv:
+        result["ALIV"]["Other"] = aliv["_other_consumer"] + aliv["_other_corporate"]
+    cbl = parts.get("CBL", {})
+    if "_msa_total" in cbl and "_msa_intercompany" in cbl:
+        result["CBL"]["MSA-ALIV"] = cbl["_msa_total"] + cbl["_msa_intercompany"]
+    return result
+
+
 def source_values(label, rows):
     if label == "ALIV Consumer":
         types = {
@@ -468,6 +560,17 @@ def source_values(label, rows):
                 )
                 for line, kind in types.items()
             }
+            | {
+                # Half of the individual ALIV Other line (see combine_revenue_parts).
+                "_other_consumer": _optional_unique(
+                    rows,
+                    **{
+                        "Company": "ALIV",
+                        "GL FS Type": "OTHER REVENUE",
+                        "GL FS IS Breakdown": "Total",
+                    },
+                )
+            }
         }
     if label == "CBL Consumer":
         return {
@@ -482,40 +585,49 @@ def source_values(label, rows):
                 )
             }
         }
-    if label == "Corporate":
-        aliv_other = [
-            r
-            for r in rows
-            if canonical(r.get("Company")) == "ALIV"
-            and canonical(r.get("GL Account Mapping")) == "OTHER REVENUE"
-        ]
-        aliv = unique(rows, **{"Company": "ALIV", "GL Account Mapping": "Total"}) - sum(
-            number(r["_actual"])
-            for r in aliv_other
-            if str(r.get("_actual") or "").strip()
+    if label == "ALIV Corporate":
+        # Tab "ALIV COMMERCIAL REVENUE DETAILS - Monthly Actuals". The statement
+        # reports OTHER REVENUE under Other, so it is taken out of the Total.
+        other = _sum_rows(
+            rows,
+            lambda r: canonical(r.get("Company")) == "ALIV"
+            and canonical(r.get("GL Account Mapping")) == "OTHER REVENUE",
         )
-        total = unique(rows, **{"Company": "CBL", "GL Account Mapping": "Total"})
-        oneoff = unique(
-            rows, **{"Company": "CBL", "GL Account Mapping": "CORPORATE ONE OFF"}
+        total = _company_total(rows, "ALIV")
+        return {"ALIV": {"Corporate": total - other, "_other_corporate": other}}
+    if label == "CBL Corporate":
+        total = _company_total(rows, "CBL")
+        oneoff = _sum_rows(
+            rows,
+            lambda r: canonical(r.get("Company")) == "CBL"
+            and canonical(r.get("GL Account Mapping")) == "CORPORATE ONE OFF",
         )
         return {
-            "ALIV": {"Corporate": aliv_other},
             "CBL": {
                 "Corporate - Recurring": total - oneoff,
                 "Corporate - One off": oneoff,
-            },
+            }
         }
+    if label == "CBL Intercompany":
+        if not any(_sub_account(r) is not None for r in rows):
+            raise ValueError("The CBL Commercial tab has no GL Sub Segment code column.")
+        wanted = set(MSA_INTERCOMPANY_SUB_ACCOUNTS)
+        return {
+            "CBL": {
+                "_msa_intercompany": _sum_rows(
+                    rows,
+                    lambda r: canonical(r.get("Company")) == "CBL"
+                    and _sub_account(r) in wanted,
+                )
+            }
+        }
+    if label == "CBL MSA":
+        return {"CBL": {"_msa_total": _grand_total(rows, "CBL")}}
     if label == "CBL Government":
         return {"CBL": {"Government": unique(rows, **_lookup("CBL", "Government"))}}
     if label == "CBL Finance View":
-        return {
-            "CBL": {
-                line: unique(rows, **_lookup("CBL", line))
-                for line in ("Other", "MSA-ALIV")
-            }
-        }
-    if label == "ALIV Finance View":
-        return {"ALIV": {"Other": unique(rows, **_lookup("ALIV", "Other"))}}
+        # MSA-ALIV now comes from the MSA REVENUE workbook (combine_revenue_parts).
+        return {"CBL": {"Other": unique(rows, **_lookup("CBL", "Other"))}}
     if label == "CBL Media":
         dims = _lookup("CBL", "Media")
         detail = [
@@ -712,11 +824,13 @@ def run_live_revenue_validation(
     audit = raw / "Revenue_Actuals_Crosstabs.xlsx"
     values = {basis: {"ALIV": {}, "CBL": {}} for basis in ("MONTH", "YTD")}
     individual_values = {basis: {"ALIV": {}, "CBL": {}} for basis in values}
+    # Pieces of lines that are built from more than one capture.
+    parts = {basis: {"ALIV": {}, "CBL": {}} for basis in values}
     sequence = 0
     filters_used = {}
     for basis in ("MONTH", "YTD"):
-        for key in ("consumer", "corporate", "group", "finance", "media"):
-            source = Path(tableau_sources[key])
+        for key in ("consumer", "corporate", "group", "finance", "media", "msa"):
+            source = Path(tableau_sources.get(key) or "")
             targets = [
                 (label, tab)
                 for k, label, tab in sources
@@ -727,36 +841,57 @@ def run_live_revenue_validation(
             if basis == "YTD":
                 try:
                     targets = [
-                        (
-                            (label, resolve_worksheet(source, MEDIA_YTD_TAB))
-                            if label == "CBL Media"
-                            else (label, tab)
-                        )
+                        (label, resolve_worksheet(source, MEDIA_YTD_TAB))
+                        if label == "CBL Media"
+                        else (label, tab)
                         for label, tab in targets
                     ]
                 except Exception as exc:
                     for label, _ in targets:
                         for company in AFFECTED_COMPANIES[label]:
-                            notes[basis][company].append(f"{label}: {explain(exc)}")
+                            notes[basis][company].append(
+                                f"{label}: {explain(exc)}"
+                            )
                     continue
             opened = False
             try:
                 # Set this month's filters directly in the source workbook and
                 # save it; no temporary copy is made.
                 try:
-                    filters = prepare_revenue_copy(
-                        source,
-                        source,
-                        [tab for _, tab in targets],
-                        closed_period,
-                        basis,
-                    )
+                    while True:
+                        try:
+                            filters = prepare_revenue_copy(
+                                source,
+                                source,
+                                [tab for _, tab in targets],
+                                closed_period,
+                                basis,
+                            )
+                            break
+                        except ValueError as exc:
+                            # One tab without a usable period filter only leaves
+                            # its own lines PENDING; the other tabs still run.
+                            bad = [
+                                (label, tab)
+                                for label, tab in targets
+                                if str(exc).endswith(f": {tab}")
+                            ]
+                            if not bad or len(bad) == len(targets):
+                                raise
+                            for label, _ in bad:
+                                for company in AFFECTED_COMPANIES[label]:
+                                    notes[basis][company].append(
+                                        f"{label}: {explain(exc)}"
+                                    )
+                            targets = [t for t in targets if t not in bad]
                 except Exception as exc:
                     if key not in OPTIONAL_KEYS:
                         raise
                     for label, _ in targets:
                         for company in AFFECTED_COMPANIES[label]:
-                            notes[basis][company].append(f"{label}: {explain(exc)}")
+                            notes[basis][company].append(
+                                f"{label}: {explain(exc)}"
+                            )
                     continue
                 filters_used[(basis, source.name)] = filters
                 print(f"Revenue {basis}: saved {source.name} | {filters}", flush=True)
@@ -791,11 +926,7 @@ def run_live_revenue_validation(
                         append_crosstab(
                             audit,
                             [
-                                {
-                                    k: v
-                                    for k, v in record.items()
-                                    if not k.startswith("_")
-                                }
+                                {k: v for k, v in record.items() if not k.startswith("_")}
                                 for record in rows
                             ],
                             source=source,
@@ -808,6 +939,14 @@ def run_live_revenue_validation(
                         )
                         parsed = source_values(label, rows)
                         for company, items in parsed.items():
+                            parts[basis][company].update(
+                                {k: v for k, v in items.items() if k.startswith("_")}
+                            )
+                            items = {
+                                k: v for k, v in items.items() if not k.startswith("_")
+                            }
+                            if not items:
+                                continue
                             if label not in INDIVIDUAL_ONLY_LABELS:
                                 if set(items) & set(values[basis][company]):
                                     raise ValueError(
@@ -816,15 +955,20 @@ def run_live_revenue_validation(
                                 values[basis][company].update(items)
                             # Consumer, Corporate and Finance View are independent
                             # detail sources. Group rollup is NOT an individual source.
-                            if key in ("consumer", "corporate", "finance", "media"):
+                            if key in ("consumer", "corporate", "finance", "media", "msa"):
                                 individual_values[basis][company].update(items)
                     except Exception as exc:
                         _clear_open_menus()
                         for company in AFFECTED_COMPANIES[label]:
-                            notes[basis][company].append(f"{label}: {explain(exc)}")
+                            notes[basis][company].append(
+                                f"{label}: {explain(exc)}"
+                            )
             finally:
                 if opened:
                     closer(tableau_workbook_path=str(source))
+    for basis in ("MONTH", "YTD"):
+        for company, items in combine_revenue_parts(parts[basis]).items():
+            individual_values[basis][company].update(items)
     # The Corporate sheet's Total also contains Government, which is reported on
     # its own line, so take it out of Corporate - Recurring to avoid counting it twice.
     for basis in ("MONTH", "YTD"):
