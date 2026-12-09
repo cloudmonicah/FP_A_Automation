@@ -22,6 +22,7 @@ from automations.actuals.validation_config import (
     OPEX_TABLEAU_WORKBOOK,
     OPEX_TABLEAU_WORKSHEET,
     OPEX_INCL_MEDIA_TABLEAU_WORKSHEET,
+    OPEX_MEDIA_ONLY_TABLEAU_WORKSHEET,
 )
 
 # ============================================================
@@ -470,16 +471,56 @@ def media_total(incl_media_rows, excl_cbl_total, closed_period, basis="MONTH") -
     return float(incl["CBL"]["CBL TOTAL"]) - float(excl_cbl_total)
 
 
-def add_media_line(tableau_values, incl_media_rows, closed_period, basis="MONTH"):
+def media_business_mapping(mappings=None):
+    """The CBL line with a "media_business_filter", or None (at most one)."""
+    found = [
+        mapping
+        for mapping in (OPEX_MAPPINGS if mappings is None else mappings)
+        if _normalize(mapping.get("company")) == "CBL"
+        and mapping.get("media_business_filter")
+    ]
+    if len(found) > 1:
+        raise ValueError("Only one CBL line can take rows from the Media business.")
+    return found[0] if found else None
+
+
+def add_media_line(tableau_values, incl_media_rows, closed_period, basis="MONTH",
+                   mappings=None, department_rows=None):
     """Put the CBL Media figure into the consolidated values and the CBL total.
 
     ``tableau_values`` are the "Excl Media" values; afterwards the CBL total
     equals the "Incl Media" CBL total.
+
+    The statements classify by department. ``department_rows`` is the
+    "Media Only" tab filtered to the departments of the line mapped with
+    ``media_business_filter``; that amount moves from Media to the line.
     """
     cbl = tableau_values["CBL"]
-    media = media_total(incl_media_rows, cbl["CBL TOTAL"], closed_period, basis)
+    incl = build_opex_tableau_values(
+        incl_media_rows, closed_period=closed_period, basis=basis
+    )["CBL"]
+    media = float(incl["CBL TOTAL"]) - float(cbl["CBL TOTAL"])
+    mapping = media_business_mapping(mappings)
+    if mapping is not None:
+        if department_rows is None:
+            raise ValueError(
+                f"Media Only capture missing for CBL {mapping['fs_line']}."
+            )
+        moved = 0.0
+        if department_rows:
+            moved = float(
+                build_opex_tableau_values(
+                    department_rows,
+                    closed_period=closed_period,
+                    basis=basis,
+                    required_companies=("CBL",),
+                )["CBL"]["CBL TOTAL"]
+            )
+        category = _normalize(mapping["tableau_category"])
+        cbl[category] = float(cbl.get(category) or 0.0) + moved
+        media -= moved
     cbl["MEDIA"] = media
-    cbl["CBL TOTAL"] = cbl["CBL TOTAL"] + media
+    cbl["CBL TOTAL"] = float(incl["CBL TOTAL"])
     return tableau_values
 
 
@@ -1391,6 +1432,26 @@ def run_live_opex_validation(
         closed_period,
         open_on_tab=False,  # the copy opens on the Excl Media tab
     )
+    # Media-business rows of a non-Media department (see mapping.py).
+    department_mapping = media_business_mapping()
+    department_tab = None
+    if department_mapping is not None:
+        from automations.actuals.individual_actuals_validation_service import (
+            filter_worksheet,
+        )
+        import xml.etree.ElementTree as ET
+
+        department_tab = prepare_group_copy(
+            tableau_workbook_path,
+            tableau_workbook_path,
+            OPEX_MEDIA_ONLY_TABLEAU_WORKSHEET,
+            closed_period,
+            open_on_tab=False,
+        )
+        tree = ET.parse(tableau_workbook_path)
+        for field_name, values in department_mapping["media_business_filter"].items():
+            filter_worksheet(tree.getroot(), department_tab, field_name, values)
+        tree.write(tableau_workbook_path, encoding="utf-8", xml_declaration=True)
 
     # ========================================================
     # 4. OPTIONAL - OPEN MAPPED TABLEAU WORKBOOK
@@ -1430,6 +1491,12 @@ def run_live_opex_validation(
             worksheet_name=incl_tab,
             tableau_workbook_path=str(tableau_workbook_path),
         )
+        department_text = None
+        if department_tab is not None:
+            department_text = get_tableau_crosstab_text(
+                worksheet_name=department_tab,
+                tableau_workbook_path=str(tableau_workbook_path),
+            )
     finally:
         close_tableau_forecast_workbook(
             tableau_workbook_path=str(tableau_workbook_path)
@@ -1437,6 +1504,19 @@ def run_live_opex_validation(
         Path(tableau_workbook_path).unlink(missing_ok=True)
     tableau_rows = _parse_direct_cost_crosstab_text(text)
     media_rows = _parse_direct_cost_crosstab_text(media_text)
+    department_rows = None
+    if department_text is not None:
+        department_rows = (
+            _parse_direct_cost_crosstab_text(department_text)
+            if department_text.strip()
+            else []
+        )
+        print(
+            f"[GROUP] {department_tab} filtered to "
+            f"{department_mapping['media_business_filter']}: "
+            f"{len(department_rows)} rows",
+            flush=True,
+        )
 
     # Save a parsed CSV copy as a second audit artifact.
     period_tag = closed_period.strftime("%Y-%m")
@@ -1464,7 +1544,10 @@ def run_live_opex_validation(
         tableau_rows,
         closed_period=(closed_period),
     )
-    add_media_line(tableau_values, media_rows, closed_period, "MONTH")
+    add_media_line(
+        tableau_values, media_rows, closed_period, "MONTH",
+        department_rows=department_rows,
+    )
 
     # --------------------------------------------------------
     # 7. COMPARE ALIV AND CBL
@@ -1502,7 +1585,10 @@ def run_live_opex_validation(
     tableau_ytd_values = build_opex_tableau_values(
         tableau_rows, closed_period=closed_period, basis="YTD"
     )
-    add_media_line(tableau_ytd_values, media_rows, closed_period, "YTD")
+    add_media_line(
+        tableau_ytd_values, media_rows, closed_period, "YTD",
+        department_rows=department_rows,
+    )
     _write_group_actuals_sheet(
         validation_file,
         tableau_values,
@@ -1683,6 +1769,123 @@ def run_live_opex_validation(
     )
     print("=" * 70)
 
+    return result
+
+
+def opex_report_path(output_paths: dict[str, Path], closed_period: date | datetime) -> Path:
+    return Path(output_paths["opex"]) / (
+        f"OPEX_Actuals_Validation_{closed_period:%Y-%m}.xlsx"
+    )
+
+
+def failed_opex_lines(report_path: str | Path) -> dict[str, list[str]]:
+    """Statement lines (not totals) whose monthly or YTD status is not PASS."""
+    from automations.actuals.report_builder import read_report
+
+    _, sheets = read_report(report_path)
+    return {
+        sheet.company: [
+            line.name
+            for line in sheet.lines
+            if not line.is_total
+            and (line.monthly.status != STATUS_PASS or line.ytd.status != STATUS_PASS)
+        ]
+        for sheet in sheets
+    }
+
+
+def rerun_failed_opex_rows(
+    *,
+    aliv_fs_path: str | Path,
+    cbl_fs_path: str | Path,
+    output_paths: dict[str, Path],
+    closed_period: date | datetime,
+    tableau_workbook_path: str | Path,
+    tableau_settings: dict | None = None,
+    open_tableau_first: bool = True,
+    individual_runner=None,
+    lines: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Retest only the OPEX lines that did not pass in this month's report.
+
+    ``lines`` ({company: [statement line, ...]}) retests those lines instead
+    of the failed ones.
+
+    The consolidated tab is captured again (one Tableau capture covers every
+    line), individual values already captured for passing lines are kept,
+    and individual workbooks are captured again only for the failed lines.
+    The previous report is kept as a timestamped backup.
+    """
+    import shutil
+
+    from automations.actuals.report_builder import read_report, update_individual_values
+    from automations.actuals.actuals_report_layout import report_status
+
+    report_path = opex_report_path(output_paths, closed_period)
+    if not report_path.is_file():
+        raise ValueError(
+            f"No OPEX report for {closed_period:%B %Y} yet. Run OPEX first.\n{report_path}"
+        )
+
+    failed = failed_opex_lines(report_path)
+    if lines is not None:
+        failed = {
+            company: list(lines.get(company, [])) for company in failed
+        }
+    _, sheets = read_report(report_path)
+    keep = {
+        sheet.company: {
+            line.name: (line.monthly.individual, line.ytd.individual, line.source_note)
+            for line in sheet.lines
+            if not line.is_total and line.name not in failed[sheet.company]
+        }
+        for sheet in sheets
+    }
+
+    backup = report_path.with_name(
+        f"{report_path.stem}_before_retest_{datetime.now():%Y%m%d_%H%M%S}{report_path.suffix}"
+    )
+    shutil.copy2(report_path, backup)
+    print(f"[OPEX RETEST] Previous report kept as {backup}", flush=True)
+    for company, lines in failed.items():
+        print(f"[OPEX RETEST] {company} failed lines: {', '.join(lines) or 'none'}", flush=True)
+
+    result = run_live_opex_validation(
+        aliv_fs_path=aliv_fs_path,
+        cbl_fs_path=cbl_fs_path,
+        output_paths=output_paths,
+        closed_period=closed_period,
+        tableau_workbook_path=tableau_workbook_path,
+        open_tableau_first=open_tableau_first,
+        run_individual_validation=False,
+    )
+    new_report = Path(result["validation_workbook"])
+
+    for company, values in keep.items():
+        if values:
+            update_individual_values(new_report, company, values)
+
+    if individual_runner is None:
+        from automations.actuals.individual_actuals_validation_service import (
+            run_individual_opex_pilot as individual_runner,
+        )
+
+    individual = {"status": "PASS", "statuses": []}
+    if any(failed.values()):
+        individual = individual_runner(
+            report_path=new_report,
+            aliv_fs_path=aliv_fs_path,
+            cbl_fs_path=cbl_fs_path,
+            output_paths=output_paths,
+            closed_period=closed_period,
+            tableau_settings={**(tableau_settings or {}), "company": "Both"},
+            only_lines=failed,
+        )
+
+    result["individual_actuals"] = individual
+    result["retested_lines"] = failed
+    result["previous_report"] = str(backup)
+    result["overall_status"] = report_status(new_report)
     return result
 
 

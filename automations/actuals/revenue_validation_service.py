@@ -50,7 +50,6 @@ SOURCES = [
         "CBL Government",
         "CBL COMMERCIAL REVENUE by Sub Account Description - Monthly Actual v Budget",
     ),
-    ("finance", "CBL Finance View", "CBL Monthly Revenue Forecast"),
     ("media", "CBL Media", "Monthly YTD Actual v Budget by Sub account"),
     # MSA-ALIV individual = this tab's Grand Total + the intercompany sub accounts.
     ("msa", "CBL MSA", "CBL COMMERCIAL REVENUE DETAILS - Monthly Actuals"),
@@ -59,6 +58,9 @@ SOURCES = [
 # Corporate workbook sub accounts (CBL COMMERCIAL REVENUE DETAILS tab) that are
 # added to the MSA REVENUE workbook total to make MSA-ALIV.
 MSA_INTERCOMPANY_SUB_ACCOUNTS = ("420007", "420008")
+
+# Taken out of the CBL Residential total (the statement shows it under Other).
+RESIDENTIAL_EXCLUDED_MAPPING = "SMART HOME PRODUCTS REVENUE"
 
 # Media's YTD comes from a different worksheet than its Monthly capture.
 MEDIA_YTD_TAB = "Year to Date Summary"
@@ -201,18 +203,53 @@ def find_statement_period(sheet, preferred="D1", scan_rows=6, scan_cols=10):
     return None, preferred, raw
 
 
-def prepare_revenue_copy(source, destination, tabs, closed_period, basis):
+def revenue_forecast_settings(closed_period, tableau_settings=None):
+    """(Forecast Start, Forecast Type) for the Tableau filters.
+
+    The values entered in the app win; without them the start is the month
+    after the closed month and the type follows from it.
+    """
+    settings = tableau_settings or {}
+    fiscal_start = date(closed_period.year - (closed_period.month < 7), 7, 1)
+    forecast_start = settings.get("forecast_start")
+    if isinstance(forecast_start, str) and forecast_start.strip():
+        forecast_start = date.fromisoformat(forecast_start.strip())
+    if isinstance(forecast_start, datetime):
+        forecast_start = forecast_start.date()
+    if not isinstance(forecast_start, date):
+        forecast_start = date(
+            closed_period.year + (closed_period.month == 12),
+            closed_period.month % 12 + 1,
+            1,
+        )
+    forecast_type = str(settings.get("forecast_type") or "").strip()
+    if not forecast_type:
+        forecast_type = (
+            f"FY{(fiscal_start.year + 1) % 100:02} Forecast_{forecast_start:%m%Y}"
+        )
+    return forecast_start, forecast_type
+
+
+def prepare_revenue_copy(source, destination, tabs, closed_period, basis,
+                         tableau_settings=None):
     """Set the period filters and write the workbook to ``destination``.
 
     ``destination`` may be the source itself: the Revenue flow edits the
     source workbook in place and saves it, so no temporary copy is made.
+    The Forecast Start parameter and Forecast Type filter take the values
+    entered in the app (``tableau_settings``); the actuals window always ends
+    at the closed month.
     Returns the filter values that were set (recorded in the crosstab workbook).
     """
     root = ET.parse(source).getroot()
+    # First day after the closed month: the end of the actuals window.
     start = date(
         closed_period.year + (closed_period.month == 12),
         closed_period.month % 12 + 1,
         1,
+    )
+    forecast_start, forecast_type = revenue_forecast_settings(
+        closed_period, tableau_settings
     )
     fiscal_start = date(closed_period.year - (closed_period.month < 7), 7, 1)
     lower = (
@@ -251,9 +288,11 @@ def prepare_revenue_copy(source, destination, tabs, closed_period, basis):
     if not parameters or len({c.get("name") for c in parameters}) != 1:
         raise ValueError("Expected one Revenue Forecast Start parameter name.")
     for parameter in parameters:
-        parameter.set("value", f"#{start:%Y-%m-%d}#")
+        parameter.set("value", f"#{forecast_start:%Y-%m-%d}#")
         if parameter.find("calculation") is not None:
-            parameter.find("calculation").set("formula", f"#{start:%Y-%m-%d}#")
+            parameter.find("calculation").set(
+                "formula", f"#{forecast_start:%Y-%m-%d}#"
+            )
     formula = f"IF [GL Posting Date] >= #{lower:%Y-%m-%d}# AND [GL Posting Date] < #{start:%Y-%m-%d}# THEN [Actual] ELSE 0 END"
     for c in root.iter("column"):
         if c.get("name") in actual_names and c.find("calculation") is not None:
@@ -298,15 +337,12 @@ def prepare_revenue_copy(source, destination, tabs, closed_period, basis):
                 if re.fullmatch(
                     r"FY\d{2} Forecast_\d{6}", member.get("member", "").strip('"'), re.I
                 ):
-                    member.set(
-                        "member",
-                        f'"FY{(fiscal_start.year+1)%100:02} Forecast_{start:%m%Y}"',
-                    )
+                    member.set("member", f'"{forecast_type}"')
     ET.ElementTree(root).write(destination, encoding="utf-8", xml_declaration=True)
     return {
         "Basis": basis,
-        "Forecast Start": f"{start:%m/%d/%Y}",
-        "Forecast Type": f"FY{(fiscal_start.year + 1) % 100:02} Forecast_{start:%m%Y}",
+        "Forecast Start": f"{forecast_start:%m/%d/%Y}",
+        "Forecast Type": forecast_type,
         "GL Posting Date months": (
             f"{months[0]:%b %Y} to {months[-1]:%b %Y} ({len(months)} month(s))"
             if months
@@ -535,9 +571,41 @@ def combine_revenue_parts(parts):
     if "_other_consumer" in aliv and "_other_corporate" in aliv:
         result["ALIV"]["Other"] = aliv["_other_consumer"] + aliv["_other_corporate"]
     cbl = parts.get("CBL", {})
+    # CBL Other = SMART HOME PRODUCTS REVENUE on the CBL Residential tab.
+    if "_smart_home" in cbl:
+        result["CBL"]["Other"] = cbl["_smart_home"]
     if "_msa_total" in cbl and "_msa_intercompany" in cbl:
         result["CBL"]["MSA-ALIV"] = cbl["_msa_total"] + cbl["_msa_intercompany"]
     return result
+
+
+def apply_combined_lines(values, individual_values, parts, notes):
+    """Lines built from several captures, for one basis (MONTH or YTD).
+
+    - ALIV Other and CBL MSA-ALIV come from combine_revenue_parts.
+    - CBL MSA-ALIV (MSA REVENUE workbook + intercompany sub accounts) is the
+      consolidated value as well as the individual one.
+    - The intercompany sub accounts (420007, 420008) are in the Corporate
+      total but belong to MSA-ALIV, so they come out of Corporate - Recurring.
+      Without that capture Recurring is left blank (ACTION REQUIRED).
+    """
+    for company, items in combine_revenue_parts(parts).items():
+        individual_values[company].update(items)
+        if company == "CBL" and "MSA-ALIV" in items:
+            values["CBL"]["MSA-ALIV"] = items["MSA-ALIV"]
+    intercompany = parts.get("CBL", {}).get("_msa_intercompany")
+    for bucket in (values["CBL"], individual_values["CBL"]):
+        if bucket.get("Corporate - Recurring") is None:
+            continue
+        if intercompany is None:
+            bucket.pop("Corporate - Recurring")
+        else:
+            bucket["Corporate - Recurring"] -= intercompany
+    if intercompany is None:
+        notes["CBL"].append(
+            "Corporate - Recurring: intercompany sub accounts "
+            f"{', '.join(MSA_INTERCOMPANY_SUB_ACCOUNTS)} were not captured."
+        )
 
 
 def source_values(label, rows):
@@ -573,18 +641,23 @@ def source_values(label, rows):
             }
         }
     if label == "CBL Consumer":
-        return {
-            "CBL": {
-                "Residential": unique(
-                    rows,
-                    **{
-                        "Company": "CBL",
-                        "GL Bus Code Name": "Total",
-                        "GL Account Mapping": "Total",
-                    },
-                )
-            }
-        }
+        # The statement reports Smart Home under Other, not Residential.
+        total = unique(
+            rows,
+            **{
+                "Company": "CBL",
+                "GL Bus Code Name": "Total",
+                "GL Account Mapping": "Total",
+            },
+        )
+        smart_home = _sum_rows(
+            rows,
+            lambda r: canonical(r.get("Company")) == "CBL"
+            and canonical(r.get("GL Bus Code Name")) != "TOTAL"
+            and canonical(r.get("GL Account Mapping")) == RESIDENTIAL_EXCLUDED_MAPPING,
+        )
+        # Smart Home is also the individual CBL Other (combine_revenue_parts).
+        return {"CBL": {"Residential": total - smart_home, "_smart_home": smart_home}}
     if label == "ALIV Corporate":
         # Tab "ALIV COMMERCIAL REVENUE DETAILS - Monthly Actuals". The statement
         # reports OTHER REVENUE under Other, so it is taken out of the Total.
@@ -668,7 +741,6 @@ def source_values(label, rows):
     routes = {
         "Government": ("ALIV BUSINESS", "CORPORATE GOVERNMENT"),
         "Other": ("HFC FIXED NETWORK CONSUMER", "OTHER SUBSCRIBER"),
-        "MSA-ALIV": ("INTERCOMPANY", "OTHER SUBSCRIBER"),
         "Media": ("MEDIA", "CORPORATE POST PAID RECURRING"),
         "Gross Revenue": ("Grand Total", "Total"),
     }
@@ -756,6 +828,7 @@ def run_live_revenue_validation(
     opener=None,
     closer=None,
     wait_seconds=8,
+    tableau_settings=None,
 ):
     from automations.actuals.cbl_statement_periods import read_cbl_area
     from automations.actuals.revenue_validation_service import compare_revenue_company
@@ -866,6 +939,7 @@ def run_live_revenue_validation(
                                 [tab for _, tab in targets],
                                 closed_period,
                                 basis,
+                                tableau_settings=tableau_settings,
                             )
                             break
                         except ValueError as exc:
@@ -967,8 +1041,9 @@ def run_live_revenue_validation(
                 if opened:
                     closer(tableau_workbook_path=str(source))
     for basis in ("MONTH", "YTD"):
-        for company, items in combine_revenue_parts(parts[basis]).items():
-            individual_values[basis][company].update(items)
+        apply_combined_lines(
+            values[basis], individual_values[basis], parts[basis], notes[basis]
+        )
     # The Corporate sheet's Total also contains Government, which is reported on
     # its own line, so take it out of Corporate - Recurring to avoid counting it twice.
     for basis in ("MONTH", "YTD"):
@@ -1011,10 +1086,8 @@ def run_live_revenue_validation(
                         or "Revenue subtotal mapping is not confirmed for this statement line."
                     )
     path = folder / f"Revenue_Actuals_Validation_{tag}.xlsx"
-    start = date(
-        closed_period.year + (closed_period.month == 12),
-        closed_period.month % 12 + 1,
-        1,
+    start, used_forecast_type = revenue_forecast_settings(
+        closed_period, tableau_settings
     )
     print(f"Revenue: writing validation workbook: {path}", flush=True)
     write_area_workbook(
@@ -1150,7 +1223,7 @@ def run_live_revenue_validation(
         "raw_tableau_workbook": str(audit),
         "log_file": str(log),
         "forecast_start": start,
-        "forecast_type": next(iter(filters_used.values()), {}).get("Forecast Type"),
+        "forecast_type": used_forecast_type,
         "filters_used": [
             {"Basis": b, "Workbook": w, **f} for (b, w), f in filters_used.items()
         ],

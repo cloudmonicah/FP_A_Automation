@@ -105,6 +105,7 @@ class ActualsValidationView(tb.Frame):
         # =====================================================
 
         self.validation_running = False
+        self.opex_failed_only = False
 
         self.overall_validation_status_var = tb.StringVar(value="NOT RUN")
 
@@ -400,6 +401,13 @@ class ActualsValidationView(tb.Frame):
             command=lambda: self._start_actuals_validation("OPEX"),
         )
         self.run_validation_button.pack(side="left", padx=(0, 8))
+        self.retest_failed_opex_button = tb.Button(
+            actions,
+            text="Retest failed OPEX",
+            bootstyle="primary-outline",
+            command=lambda: self._start_actuals_validation("OPEX", failed_only=True),
+        )
+        self.retest_failed_opex_button.pack(side="left", padx=(0, 8))
         self.run_direct_cost_button = tb.Button(
             actions,
             text="Run Direct Cost",
@@ -790,7 +798,9 @@ class ActualsValidationView(tb.Frame):
     # START ACTUALS VALIDATION
     # =========================================================
 
-    def _start_actuals_validation(self, category="OPEX") -> None:
+    def _start_actuals_validation(self, category="OPEX", failed_only=False) -> None:
+        """Start a validation run. ``failed_only`` (OPEX) retests only the
+        lines that did not pass in this month's existing report."""
 
         if self.validation_running:
 
@@ -890,13 +900,50 @@ class ActualsValidationView(tb.Frame):
             # LOCK GUI
             # -------------------------------------------------
 
+            if failed_only:
+                from automations.actuals.opex_validation_service import (
+                    failed_opex_lines,
+                    opex_report_path,
+                )
+
+                report = opex_report_path(self.validation_output_paths, closed_period)
+                if not report.is_file():
+                    raise ValueError(
+                        f"No OPEX report for {closed_period:%B %Y} yet. Run OPEX first."
+                    )
+                failed = failed_opex_lines(report)
+                listing = "\n".join(
+                    f"{company}: {', '.join(lines)}"
+                    for company, lines in failed.items()
+                    if lines
+                )
+                if not listing:
+                    messagebox.showinfo(
+                        "Retest failed OPEX",
+                        "Every OPEX line passed in the current report.",
+                        parent=self.winfo_toplevel(),
+                    )
+                    return
+                if not messagebox.askyesno(
+                    "Retest failed OPEX",
+                    "Consolidated OPEX is captured again (one Tableau capture).\n"
+                    "Individual workbooks are captured only for:\n\n"
+                    f"{listing}\n\n"
+                    "Passing lines keep their individual values. "
+                    "The current report is kept as a backup.",
+                    parent=self.winfo_toplevel(),
+                ):
+                    return
+
             if not confirm_close_tableau(self):
                 return
 
             self.validation_running = True
             self.active_category = category
+            self.opex_failed_only = failed_only
 
             self.run_validation_button.configure(state="disabled")
+            self.retest_failed_opex_button.configure(state="disabled")
             self.run_direct_cost_button.configure(state="disabled")
             self.run_revenue_button.configure(state="disabled")
 
@@ -1134,7 +1181,10 @@ class ActualsValidationView(tb.Frame):
                 temporary = Path(source)
                 opened = False
                 try:
-                    prepare_revenue_copy(source, temporary, [worksheet], period, basis)
+                    prepare_revenue_copy(
+                        source, temporary, [worksheet], period, basis,
+                        tableau_settings=getattr(self, "selected_tableau_settings", None),
+                    )
                     open_tableau_workbook(tableau_workbook_path=str(temporary))
                     opened = True
                     time.sleep(8)
@@ -1207,7 +1257,20 @@ class ActualsValidationView(tb.Frame):
                 "RUNNING",
                 f"Validating {category} consolidated Tableau against statements...",
             )
-            if category == "OPEX":
+            if category == "OPEX" and getattr(self, "opex_failed_only", False):
+                from automations.actuals.opex_validation_service import (
+                    rerun_failed_opex_rows,
+                )
+
+                result = rerun_failed_opex_rows(
+                    tableau_workbook_path=self.selected_tableau_sources["opex"],
+                    aliv_fs_path=aliv_fs_path,
+                    cbl_fs_path=cbl_fs_path,
+                    output_paths=self.validation_output_paths,
+                    closed_period=closed_period,
+                    tableau_settings=self.selected_tableau_settings,
+                )
+            elif category == "OPEX":
                 result = run_live_opex_validation(
                     tableau_workbook_path=self.selected_tableau_sources["opex"],
                     aliv_fs_path=aliv_fs_path,
@@ -1306,6 +1369,7 @@ class ActualsValidationView(tb.Frame):
                     tableau_sources=revenue_sources,
                     output_paths=self.validation_output_paths,
                     closed_period=closed_period,
+                    tableau_settings=self.selected_tableau_settings,
                 )
                 result["overall_status"] = "REVIEW REQUIRED"
             else:
@@ -1445,6 +1509,7 @@ class ActualsValidationView(tb.Frame):
 
         self.run_direct_cost_button.configure(state="normal")
         self.run_revenue_button.configure(state="normal")
+        self.retest_failed_opex_button.configure(state="normal")
 
         self.open_results_button.configure(
             state="normal",
@@ -1492,6 +1557,7 @@ class ActualsValidationView(tb.Frame):
 
         self.run_direct_cost_button.configure(state="normal")
         self.run_revenue_button.configure(state="normal")
+        self.retest_failed_opex_button.configure(state="normal")
 
         self.overall_validation_status_var.set("ERROR")
 

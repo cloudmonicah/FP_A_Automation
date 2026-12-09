@@ -34,7 +34,7 @@ def test_cbl_group_routes_use_exported_dimensions():
         "CBL": {
             "Government": 852954.0,
             "Other": 3959.0,
-            "MSA-ALIV": 1097582.0,
+            # MSA-ALIV comes from the MSA workbook + 420007/420008 instead.
             "Media": 112164.0,
             "Gross Revenue": 12107614.0,
         }
@@ -143,3 +143,95 @@ def test_combined_line_left_out_when_a_piece_is_missing():
     from automations.actuals.revenue_validation_service import combine_revenue_parts
 
     assert combine_revenue_parts({"ALIV": {"_other_consumer": 1.0}, "CBL": {}}) == {"ALIV": {}, "CBL": {}}
+
+
+def test_cbl_residential_leaves_out_smart_home():
+    """October: Total 6,348,308 - Smart Home 4,927 = 6,343,381 (statement 6,343)."""
+    rows = [
+        {"Company": "CBL", "GL Bus Code Name": "HFC FIXED NETWORK CONSUMER",
+         "GL Account Mapping": "SMART HOME PRODUCTS REVENUE", "_actual": "4927"},
+        {"Company": "CBL", "GL Bus Code Name": "HFC FIXED NETWORK CONSUMER",
+         "GL Account Mapping": "Total", "_actual": "1918277"},
+        {"Company": "CBL", "GL Bus Code Name": "Total", "GL Account Mapping": "Total",
+         "_actual": "6348308"},
+        {"Company": "Grand Total", "GL Bus Code Name": "Total", "GL Account Mapping": "Total",
+         "_actual": "6348308"},
+    ]
+    assert source_values("CBL Consumer", rows) == {
+        "CBL": {"Residential": 6343381.0, "_smart_home": 4927.0}
+    }
+
+
+def test_cbl_individual_other_is_smart_home_from_the_residential_tab():
+    from automations.actuals.revenue_validation_service import combine_revenue_parts
+
+    combined = combine_revenue_parts({"ALIV": {}, "CBL": {"_smart_home": 4927.0}})
+    assert combined["CBL"] == {"Other": 4927.0}
+
+
+def test_finance_view_is_no_longer_captured():
+    from automations.actuals.revenue_validation_service import SOURCES
+
+    assert all(label != "CBL Finance View" for _, label, _ in SOURCES)
+
+
+def test_revenue_filters_use_the_forecast_settings_from_the_app(tmp_path):
+    from datetime import date
+    import xml.etree.ElementTree as ET
+    from automations.actuals.revenue_validation_service import prepare_revenue_copy
+
+    twb = tmp_path / "rev.twb"
+    twb.write_text(
+        "<workbook><datasources><datasource name='Parameters'>"
+        "<column caption='Forecast Start' name='[P1]' param-domain-type='any' value='#2026-01-01#'>"
+        "<calculation formula='#2026-01-01#'/></column></datasource></datasources>"
+        "<worksheets><worksheet name='Tab'><table><view>"
+        "<filter column='[ds].[my:GL Posting Date:ok]'/>"
+        "<filter column='[ds].[none:Forecast Type:nk]'>"
+        "<groupfilter function='member' member='\"FY27 Forecast_012026\"'/></filter>"
+        "</view></table></worksheet></worksheets></workbook>",
+        encoding="utf-8",
+    )
+    used = prepare_revenue_copy(
+        twb, twb, ["Tab"], date(2026, 10, 31), "MONTH",
+        tableau_settings={"forecast_type": "FY27 Forecast_092026",
+                          "forecast_start": date(2026, 9, 1)},
+    )
+    root = ET.parse(twb).getroot()
+    assert root.find(".//column[@caption='Forecast Start']").get("value") == "#2026-09-01#"
+    member = root.find(".//filter[@column='[ds].[none:Forecast Type:nk]']/groupfilter")
+    assert member.get("member") == '"FY27 Forecast_092026"'
+    # The actuals window still ends after the closed month.
+    months = [g.get("member") for g in root.iter("groupfilter") if g.get("level") == "[my:GL Posting Date:ok]"]
+    assert months == ["202610"]
+    assert used["Forecast Type"] == "FY27 Forecast_092026"
+    assert used["Forecast Start"] == "09/01/2026"
+
+
+def test_recurring_and_msa_aliv_move_the_intercompany_sub_accounts():
+    """October: Recurring 3,538,073 - 7,200 = 3,530,873 (statement 3,531);
+    MSA-ALIV 1,050,554 + 7,200 = 1,057,754 (statement 1,058), consolidated too."""
+    from automations.actuals.revenue_validation_service import apply_combined_lines
+
+    values = {"ALIV": {}, "CBL": {"Corporate - Recurring": 3538073.0}}
+    individual = {"ALIV": {}, "CBL": {"Corporate - Recurring": 3538073.0}}
+    parts = {"ALIV": {}, "CBL": {"_msa_total": 1050554.0, "_msa_intercompany": 7200.0}}
+    notes = {"ALIV": [], "CBL": []}
+    apply_combined_lines(values, individual, parts, notes)
+    for bucket in (values, individual):
+        assert bucket["CBL"]["Corporate - Recurring"] == 3530873.0
+        assert bucket["CBL"]["MSA-ALIV"] == 1057754.0
+    assert notes["CBL"] == []
+
+
+def test_recurring_is_left_blank_without_the_intercompany_capture():
+    from automations.actuals.revenue_validation_service import apply_combined_lines
+
+    values = {"ALIV": {}, "CBL": {"Corporate - Recurring": 3538073.0}}
+    individual = {"ALIV": {}, "CBL": {"Corporate - Recurring": 3538073.0}}
+    notes = {"ALIV": [], "CBL": []}
+    apply_combined_lines(values, individual, {"ALIV": {}, "CBL": {}}, notes)
+    assert "Corporate - Recurring" not in values["CBL"]
+    assert "Corporate - Recurring" not in individual["CBL"]
+    assert "MSA-ALIV" not in values["CBL"]
+    assert "420007" in notes["CBL"][0]

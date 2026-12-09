@@ -6,6 +6,14 @@ AGG_TOTAL = "TOTAL"
 AGG_PENDING = "PENDING"
 AGG_REVIEW = "REVIEW"
 
+# One individual source of a line (see "individual_sources" below). Optional
+# "include" / "exclude" map a Tableau field to the values to keep or drop on
+# that worksheet; the Company filter is always set from the line's company.
+_BOARD_EXPENSES_SOURCE = {
+    "workbook": workbook_path("OPEX", "OPEX _Board Expenses.twb"),
+    "worksheet": "CBL & ALIV Board Expenses - Monthly Actuals",
+}
+
 OPEX_MAPPINGS = [
     # =======================================================
     # ALIV
@@ -19,16 +27,20 @@ OPEX_MAPPINGS = [
             "OPEX", "ALIV Gen & Admin_Finance.twb"
         ),
         "individual_tableau_worksheet": "Monthly Actual v Budget by Sub account",
-        # G&A is the SUM of two individual workbooks.
+        # G&A is the SUM of three individual workbooks.
         "individual_sources": [
             {
                 "workbook": workbook_path("OPEX", "ALIV Gen & Admin_Finance.twb"),
                 "worksheet": "Monthly Actual v Budget by Sub account",
             },
             {
-                "workbook": workbook_path("OPEX", "ALIV Head Office.twb"),
+                # "ALIV Head Office.twb" has a data-source filter that drops
+                # PAYROLL; this copy has the same worksheet without it.
+                "workbook": workbook_path("OPEX", "ALIV Head Office_John Gomez.twb"),
                 "worksheet": "Monthly Sub Account Actual v Budget",
             },
+            # Board meeting costs (dept 20) are in neither workbook above.
+            _BOARD_EXPENSES_SOURCE,
         ],
         "individual_actuals_enabled": True,
     },
@@ -178,7 +190,7 @@ OPEX_MAPPINGS = [
             "OPEX", "CBL Gen & Admin_Finance.twb"
         ),
         "individual_tableau_worksheet": "Monthly YTD Actual v Budget by Sub account",
-        # G&A is the SUM of two individual workbooks.
+        # G&A is the SUM of three individual workbooks.
         "individual_sources": [
             {
                 "workbook": workbook_path("OPEX", "CBL Gen & Admin_Finance.twb"),
@@ -188,6 +200,8 @@ OPEX_MAPPINGS = [
                 "workbook": workbook_path("OPEX", "CBL Head Office.twb"),
                 "worksheet": "Monthly Sub Account Actual v Budget",
             },
+            # Board meeting costs (dept 20) are in neither workbook above.
+            _BOARD_EXPENSES_SOURCE,
         ],
         "individual_actuals_enabled": True,
     },
@@ -263,10 +277,31 @@ OPEX_MAPPINGS = [
         "fs_line": "Marketing",
         "tableau_category": "MARKETING",
         "aggregation": AGG_DIRECT,
+        # The statement classifies by department: Marketing is dept 28,
+        # including its rows booked to the Media business line (MD). Tableau's
+        # GL FS Category does not follow the department (most of dept MD is
+        # also MARKETING there), so the split uses GL Department Code.
+        # Consolidated: the "Media Only" tab filtered to these departments is
+        # added to Marketing and taken out of Media.
+        "media_business_filter": {"GL Department Code": ["28"]},
         "individual_tableau_workbook": workbook_path(
             "OPEX", "Consumer Marketing & Product Development.twb"
         ),
         "individual_tableau_worksheet": "MARKETING (CBL) - By Subaccount - Monthly Actual v Budget",
+        "individual_sources": [
+            {
+                "workbook": workbook_path(
+                    "OPEX", "Consumer Marketing & Product Development.twb"
+                ),
+                "worksheet": "MARKETING (CBL) - By Subaccount - Monthly Actual v Budget",
+            },
+            {
+                # Dept 28 rows on the Media business line.
+                "workbook": workbook_path("OPEX", "Media.twb"),
+                "worksheet": "Monthly Subaccount Actual v Budget",
+                "include": {"GL Department Code": ["28"]},
+            },
+        ],
         "individual_actuals_enabled": True,
     },
     {
@@ -332,6 +367,14 @@ OPEX_MAPPINGS = [
         "aggregation": AGG_DIRECT,
         "individual_tableau_workbook": workbook_path("OPEX", "Media.twb"),
         "individual_tableau_worksheet": "Monthly Subaccount Actual v Budget",
+        "individual_sources": [
+            {
+                # Media department only: dept 28 MD rows belong to Marketing.
+                "workbook": workbook_path("OPEX", "Media.twb"),
+                "worksheet": "Monthly Subaccount Actual v Budget",
+                "exclude": {"GL Department Code": ["28"]},
+            },
+        ],
         "individual_actuals_enabled": True,
     },
     {

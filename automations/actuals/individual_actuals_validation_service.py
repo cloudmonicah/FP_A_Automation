@@ -117,8 +117,14 @@ def _prepare(
     mapping=MAPPING,
     tab=TAB,
     tableau_settings=None,
+    include=None,
+    exclude=None,
 ):
-    """Prepare parameters and period on an isolated workbook copy."""
+    """Prepare parameters and period on an isolated workbook copy.
+
+    ``include`` / ``exclude`` map a Tableau field name to the values to keep
+    or drop on the worksheet (a source's "include" / "exclude" mapping keys).
+    """
 
     tree = ET.parse(source)
     root = tree.getroot()
@@ -287,6 +293,16 @@ def _prepare(
         member=f'"{mapping["company"]}"',
     )
 
+    for field_name, values in (include or {}).items():
+        _set_categorical_filter(
+            sheet, view, dependency, datasource, field_name, values, root=root
+        )
+    for field_name, values in (exclude or {}).items():
+        _set_categorical_filter(
+            sheet, view, dependency, datasource, field_name, values,
+            exclude=True, root=root,
+        )
+
     months = []
     current = lower
 
@@ -400,6 +416,124 @@ def _prepare(
     )
 
     return start, forecast_type
+
+
+_USER_NS = "{http://www.tableausoftware.com/xml/user}"
+
+
+def _set_categorical_filter(sheet, view, dependency, datasource, field_name, values,
+                            exclude=False, root=None):
+    """Keep (or, with ``exclude``, drop) ``values`` of ``field_name`` on a tab.
+
+    Replaces the worksheet's own filter on that field, or adds one. A field
+    the worksheet does not use yet is taken from the workbook's data source
+    (``root``).
+    """
+    level = f"[none:{field_name}:nk]"
+    values = [str(v) for v in values]
+    if not values:
+        raise ValueError(f"No values given for the {field_name} filter.")
+    if not any(
+        column.get("name") == f"[{field_name}]"
+        for column in dependency.findall("column")
+    ):
+        definition = None
+        if root is not None:
+            definition = next(
+                (
+                    column
+                    for source in root.findall("./datasources/datasource")
+                    if source.get("name") == datasource
+                    for column in source.findall("column")
+                    if column.get("name") == f"[{field_name}]"
+                ),
+                None,
+            )
+        if definition is None:
+            raise ValueError(f"Worksheet has no {field_name} field to filter on.")
+        copy = ET.Element("column", dict(definition.attrib))
+        instances = dependency.findall("column-instance")
+        if instances:
+            dependency.insert(list(dependency).index(instances[0]), copy)
+        else:
+            dependency.append(copy)
+    if not any(
+        instance.get("name") == level
+        for instance in dependency.findall("column-instance")
+    ):
+        ET.SubElement(
+            dependency,
+            "column-instance",
+            {
+                "column": f"[{field_name}]",
+                "derivation": "None",
+                "name": level,
+                "pivot": "key",
+                "type": "nominal",
+            },
+        )
+
+    existing = [
+        element
+        for element in sheet.findall(".//filter")
+        if element.get("column", "").endswith(level)
+    ]
+    if len(existing) > 1:
+        raise ValueError(f"Expected at most one {field_name} filter.")
+    if existing:
+        target = existing[0]
+        for child in list(target):
+            target.remove(child)
+    else:
+        target = ET.Element(
+            "filter",
+            {"class": "categorical", "column": f"[{datasource}].{level}"},
+        )
+        allowed_before = {"datasources", "mapsources", "datasource-dependencies", "filter"}
+        insertion = next(
+            (index for index, child in enumerate(view) if child.tag not in allowed_before),
+            len(view),
+        )
+        view.insert(insertion, target)
+
+    marks = {
+        f"{_USER_NS}ui-domain": "database",
+        f"{_USER_NS}ui-enumeration": "exclusive" if exclude else "inclusive",
+        f"{_USER_NS}ui-marker": "enumerate",
+    }
+    if exclude:
+        parent = ET.SubElement(target, "groupfilter", {"function": "except", **marks})
+        ET.SubElement(parent, "groupfilter", function="level-members", level=level)
+        if len(values) > 1:
+            parent = ET.SubElement(parent, "groupfilter", function="union")
+    elif len(values) > 1:
+        parent = ET.SubElement(target, "groupfilter", {"function": "union", **marks})
+    else:
+        parent = target
+    for value in values:
+        attributes = {"function": "member", "level": level, "member": f'"{value}"'}
+        if parent is target:
+            attributes.update(marks)
+        ET.SubElement(parent, "groupfilter", attributes)
+
+
+def filter_worksheet(root, tab, field_name, values, exclude=False):
+    """Add a keep/drop filter on ``field_name`` to the worksheet ``tab``."""
+    sheet = root.find(f"./worksheets/worksheet[@name='{tab}']")
+    if sheet is None:
+        raise ValueError(f"Worksheet not found: {tab}")
+    dependencies = [
+        dependency
+        for dependency in sheet.findall(".//view/datasource-dependencies")
+        if any(c.get("name") == "[Company]" for c in dependency.findall("column"))
+    ]
+    if len(dependencies) != 1:
+        raise ValueError(f"Expected one data source on {tab}.")
+    dependency = dependencies[0]
+    _set_categorical_filter(
+        sheet, sheet.find(".//view"), dependency, dependency.get("datasource"),
+        field_name, values, exclude=exclude, root=root,
+    )
 
 
 def _open_on_sheet(root, tab) -> None:
@@ -616,6 +750,8 @@ def _capture_mapping(
             mapping,
             tab,
             tableau_settings=tableau_settings,
+            include=route.get("individual_include"),
+            exclude=route.get("individual_exclude"),
         )
 
         print(
@@ -839,7 +975,26 @@ def run_individual_opex_pilot(
     closer=None,
     wait_seconds=8,
     tableau_settings=None,
+    include_all_mapped=False,
+    only_lines=None,
 ):
+    """Capture individual OPEX workbooks into the validation report.
+
+    ``only_lines`` ({company: {statement line, ...}}) limits the capture to
+    those lines; every other line is left as it is in the report.
+    ``include_all_mapped`` also captures routes whose
+    ``individual_actuals_enabled`` is not True.
+    """
+    from automations.actuals.report_builder import canonical
+
+    wanted = None
+    if only_lines is not None:
+        wanted = {
+            (str(company).upper(), canonical(line))
+            for company, lines in only_lines.items()
+            for line in lines
+        }
+
     # Determine which company or companies the user selected.
     settings = tableau_settings or {}
     company_selection = str(
@@ -877,9 +1032,13 @@ def run_individual_opex_pilot(
         for mapping in INDIVIDUAL_OPEX_ACTUALS_MAPPINGS:
             if mapping["company"].upper() not in selected_companies:
                 continue
+            if wanted is not None and (
+                mapping["company"].upper(), canonical(mapping["fs_line"])
+            ) not in wanted:
+                continue
             try:
                 route = _route_for(mapping)
-                if route.get("individual_actuals_enabled") is not True:
+                if route.get("individual_actuals_enabled") is not True and not include_all_mapped:
                     continue
                 print(f"Individual actuals: {mapping['company']} / {mapping['fs_line']}"
                       f" | {route['individual_tableau_workbook']}", flush=True)
@@ -894,6 +1053,8 @@ def run_individual_opex_pilot(
                             **route,
                             "individual_tableau_workbook": extra["workbook"],
                             "individual_tableau_worksheet": extra["worksheet"],
+                            "individual_include": extra.get("include"),
+                            "individual_exclude": extra.get("exclude"),
                         }
                         print(
                             f"Individual actuals: {mapping['company']} / "

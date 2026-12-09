@@ -34,6 +34,9 @@ OPEX_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 #   Marketing, Corporate Sales and IT, so the difference is exactly Media.
 OPEX_TABLEAU_WORKSHEET = "OPEX Summary YTD by Dept GL (Excl Media)"
 OPEX_INCL_MEDIA_TABLEAU_WORKSHEET = "FY27 OPEX Summary YTD by Dept GL (Incl Media)"
+# Media business only; captured with the department filter of a CBL line's
+# "media_business_filter" (see mapping.py) to move those rows out of Media.
+OPEX_MEDIA_ONLY_TABLEAU_WORKSHEET = "FY27 OPEX Summary YTD by Dept GL (Media Only)"
 
 REVENUE_TABLEAU_WORKBOOK = None  # Source file is selected by the user.
 
