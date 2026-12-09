@@ -12,6 +12,8 @@ AGG_REVIEW = "REVIEW"
 _BOARD_EXPENSES_SOURCE = {
     "workbook": workbook_path("OPEX", "OPEX _Board Expenses.twb"),
     "worksheet": "CBL & ALIV Board Expenses - Monthly Actuals",
+    # Tableau hides months with no board costs (e.g. July, August): count them as 0.
+    "missing_months_zero": True,
 }
 
 OPEX_MAPPINGS = [

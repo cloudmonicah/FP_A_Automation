@@ -807,6 +807,7 @@ def _capture_mapping(
             mapping["company"],
             closed_period,
             mapping.get("fiscal_start_month", 7),
+            missing_months_zero=bool(route.get("missing_months_zero")),
         )
 
         print(
@@ -1055,6 +1056,7 @@ def run_individual_opex_pilot(
                             "individual_tableau_worksheet": extra["worksheet"],
                             "individual_include": extra.get("include"),
                             "individual_exclude": extra.get("exclude"),
+                            "missing_months_zero": extra.get("missing_months_zero", False),
                         }
                         print(
                             f"Individual actuals: {mapping['company']} / "

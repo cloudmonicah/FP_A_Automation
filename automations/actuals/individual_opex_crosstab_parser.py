@@ -21,7 +21,9 @@ def _is_month(value):
         return False
 
 
-def extract_monthly_ytd(raw_path, company, closed_period, fiscal_start_month=7):
+def extract_monthly_ytd(raw_path, company, closed_period, fiscal_start_month=7, missing_months_zero=False):
+    """missing_months_zero: a month Tableau leaves out (nothing posted) counts as 0,
+    for tabs that hide empty month columns (e.g. Board Expenses)."""
     with Path(raw_path).open(encoding="utf-8-sig",newline="") as fh:
         rows=[[str(v).strip() for v in row] for row in csv.reader(fh,delimiter="\t")]
     rows=[r for r in rows if any(r)]
@@ -58,6 +60,8 @@ def extract_monthly_ytd(raw_path, company, closed_period, fiscal_start_month=7):
         expected.append((year,month)); month+=1
         if month==13: year,month=year+1,1
     missing=[k for k in expected if k not in actual_cols]
+    if missing and missing_months_zero and actual_cols:
+        expected=[k for k in expected if k in actual_cols]; missing=[]
     if missing: raise ValueError(f"Missing Actual YTD reporting months: {missing}; found {list(actual_cols)}")
     if len(grand)!=1: raise ValueError("Expected one Grand Total Actual YTD column")
     company_rows=[]
@@ -67,7 +71,7 @@ def extract_monthly_ytd(raw_path, company, closed_period, fiscal_start_month=7):
         if len(grand_rows)!=1:
             raise ValueError(f"Expected one Grand Total row on a tab without a Company column; found {len(grand_rows)}")
         row=grand_rows[0]
-        monthly=_number(row[actual_cols[selected]])
+        monthly=_number(row[actual_cols[selected]]) if selected in actual_cols else Decimal(0)
         calculated=sum((_number(row[actual_cols[k]]) for k in expected),Decimal(0))
         total=_number(row[grand[0]])
         difference=abs(calculated-total)
@@ -92,7 +96,7 @@ def extract_monthly_ytd(raw_path, company, closed_period, fiscal_start_month=7):
         row=grand_rows[0]
     else:
         raise ValueError(f"Expected one unambiguous company total for {company}; found {len(company_rows)}")
-    monthly=_number(row[actual_cols[selected]])
+    monthly=_number(row[actual_cols[selected]]) if selected in actual_cols else Decimal(0)
     calculated=sum((_number(row[actual_cols[k]]) for k in expected),Decimal(0))
     total=_number(row[grand[0]])
     difference=abs(calculated-total)
