@@ -409,11 +409,25 @@ INDIVIDUAL_DIRECT_COST_MAPPINGS = [
         "fs_line": "Reseller Commissions",
         "individual_tableau_workbook": rf"{_DC_FOLDER}\Cable Bahamas Group Direct Costs_Consumer Sales.twb",
         "individual_tableau_worksheet": "Direct Costs Details",
-        # This worksheet already holds the Reseller Commissions total, so the
-        # total row is read instead of adding up commission categories.
-        "tableau_categories": [],
-        "aggregation": AGG_TOTAL,
-        "dedicated_total": True,
+        # Only the TOP UP & PLAN COMMISSION rows: the tab's Total also holds
+        # DEVICE COMMISSIONS. Push to Talk is added from ALIV Business below.
+        "tableau_categories": ["TOP UP & PLAN COMMISSION"],
+        "aggregation": AGG_SUM,
+        "ytd_from_months": True,
+        "individual_actuals_enabled": True,
+    },
+    {
+        # Reseller Commissions = TOP UP & PLAN (Consumer Sales, above) +
+        # PUSH TO TALK COMMISSION from the ALIV Business workbook.
+        "company": "ALIV",
+        "fs_line": "Reseller Commissions - Push to Talk",
+        "add_to": "Reseller Commissions",
+        "individual_tableau_workbook": rf"{_DC_FOLDER}\Group_Direct Costs_Aliv Business.twb",
+        "individual_tableau_worksheet": "Group Direct Costs Details - Actual v Budget",
+        "tableau_categories": ["PUSH TO TALK COMMISSION"],
+        "aggregation": AGG_SUM,
+        # This tab shows the whole year, so YTD is July..closed month.
+        "ytd_from_months": True,
         "individual_actuals_enabled": True,
     },
     {
@@ -493,7 +507,23 @@ INDIVIDUAL_DIRECT_COST_MAPPINGS = [
         "tableau_categories": ["INTERCONNECT CAPACITY"],
         "aggregation": AGG_SUM,
         "individual_actuals_enabled": True,
-        "note": "Sum all applicable interconnect bandwidth rows.",
+        "note": "Business codes HF and TT; BS is added from ALIV Business below.",
+    },
+    {
+        # Internet Bandwidth = INTERCONNECT CAPACITY on Engineering (above) +
+        # INTERCONNECT CAPACITY of business code BS from this workbook. The
+        # tab must be saved with its GL Business Code = BS filter, or the HF
+        # and TT rows are counted twice.
+        "company": "CBL",
+        "fs_line": "Internet Bandwidth - ALIV Business",
+        "add_to": "Internet Bandwidth",
+        "individual_tableau_workbook": rf"{_DC_FOLDER}\Direct Costs_Internet Bandwidth_Aliv Business.twb",
+        "individual_tableau_worksheet": "Group Direct Costs Details - Actual v Budget",
+        "tableau_categories": ["INTERCONNECT CAPACITY"],
+        "aggregation": AGG_SUM,
+        # This tab shows the whole year, so YTD is July..closed month.
+        "ytd_from_months": True,
+        "individual_actuals_enabled": True,
     },
     {
         "company": "CBL",

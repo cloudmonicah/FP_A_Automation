@@ -44,7 +44,9 @@ class ActualsValidationView(tb.Frame):
         from datetime import date as _date
 
         _today = _date.today()
-        _closed = _date(_today.year - (_today.month == 1), (_today.month - 2) % 12 + 1, 1)
+        _closed = _date(
+            _today.year - (_today.month == 1), (_today.month - 2) % 12 + 1, 1
+        )
         self.closed_period_month_var = tb.StringVar(
             value=_closed.strftime("%B"),
         )
@@ -1182,8 +1184,14 @@ class ActualsValidationView(tb.Frame):
                 opened = False
                 try:
                     prepare_revenue_copy(
-                        source, temporary, [worksheet], period, basis,
-                        tableau_settings=getattr(self, "selected_tableau_settings", None),
+                        source,
+                        temporary,
+                        [worksheet],
+                        period,
+                        basis,
+                        tableau_settings=getattr(
+                            self, "selected_tableau_settings", None
+                        ),
                     )
                     open_tableau_workbook(tableau_workbook_path=str(temporary))
                     opened = True
@@ -1359,7 +1367,7 @@ class ActualsValidationView(tb.Frame):
                     "media": str(
                         group_path.parent / "Cable Bahamas Group_MEDIA REVENUE.twb"
                     ),
-                                        "msa": str(
+                    "msa": str(
                         group_path.parent / "Cable Bahamas Group_MSA REVENUE.twb"
                     ),
                 }

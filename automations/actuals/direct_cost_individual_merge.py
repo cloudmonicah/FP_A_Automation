@@ -74,6 +74,27 @@ def _month_of(value):
     return None
 
 
+def _fiscal_actual_columns(rows, closed_period, fiscal_start_month=7):
+    """Actual columns from the fiscal year's first month to the closed month.
+
+    For views that show every month of the year, where the Grand Total would
+    also hold months after the closed one. None when a month has more than one
+    Actual column (layout not understood)."""
+    if len(rows) < 2:
+        return None
+    target = (closed_period.year, closed_period.month)
+    start_year = closed_period.year - (closed_period.month < fiscal_start_month)
+    start = (start_year, fiscal_start_month)
+    found = {}
+    for i, (period, measure) in enumerate(zip(rows[0], rows[1])):
+        month = _month_of(period)
+        if month and start <= month <= target and _key(measure) in ('ACTUAL', 'ACTUALYTD'):
+            found.setdefault(month, []).append(i)
+    if not found or any(len(cols) != 1 for cols in found.values()):
+        return None
+    return [cols[0] for _, cols in sorted(found.items())]
+
+
 def _extract_measure_rows(rows, closed_period, fiscal_start_month=7):
     """Views with months across and measures down (Actual / Budget / Variance).
 
@@ -143,6 +164,12 @@ def _extract(ws, route, closed_period):
     if not found:
         return None, None, 'Missing Tableau period/measure header rows'
     header, cat_col, company_col, month_col, ytd_col = found
+    if route.get('ytd_from_months'):
+        # YTD = July..closed month, not the Grand Total (the view shows the
+        # whole year, so the Grand Total can include later months).
+        ytd_col = _fiscal_actual_columns(rows, closed_period, route.get('fiscal_start_month', 7))
+        if not ytd_col:
+            return None, None, 'No unique Actual month columns from July to the closed month'
     if month_col is None and ytd_col is None:
         measure = _extract_measure_rows(rows, closed_period, route.get('fiscal_start_month', 7))
         if measure is not None:
@@ -197,6 +224,10 @@ def _extract(ws, route, closed_period):
     def aggregate(column):
         if column is None:
             return None
+        if isinstance(column, list):
+            # Month columns: a blank month (no postings) counts as 0.
+            values = [_number(row[c] if c < len(row) else None) for row in matched for c in column]
+            return sum((v for v in values if v is not None), Decimal(0))
         values = [_number(row[column] if column < len(row) else None) for row in matched]
         return sum(values, Decimal(0)) if all(v is not None for v in values) else None
 

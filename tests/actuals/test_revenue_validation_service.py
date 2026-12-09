@@ -97,9 +97,8 @@ def test_cbl_corporate_with_bus_code_column():
     }
 
 
-def test_aliv_other_and_msa_aliv_combine_two_captures():
-    """ALIV Other = 3,302 (Corporate) + 13,260 (Consumer) = 16,562 -> 17.
-    MSA-ALIV = 1,050,554 (MSA workbook) + 6,950 (420007) + 250 (420008) -> 1,058."""
+def test_msa_aliv_combines_two_captures():
+    """MSA-ALIV = 1,050,554 (MSA workbook) + 6,950 (420007) + 250 (420008) -> 1,058."""
     from automations.actuals.revenue_validation_service import (
         combine_revenue_parts,
         parse_capture,
@@ -108,7 +107,6 @@ def test_aliv_other_and_msa_aliv_combine_two_captures():
 
     consumer = [
         {"Company": "ALIV", "GL FS Type": "PAY IN ADVANCE", "GL FS IS Breakdown": "Total", "_actual": "5926993"},
-        {"Company": "ALIV", "GL FS Type": "OTHER REVENUE", "GL FS IS Breakdown": "Total", "_actual": "13260"},
         {"Company": "ALIV", "GL FS Type": "POSTPAID", "GL FS IS Breakdown": "Total", "_actual": "678440"},
         {"Company": "ALIV", "GL FS Type": "VISITOR ROAMING", "GL FS IS Breakdown": "Total", "_actual": "539291"},
         {"Company": "ALIV", "GL FS Type": "INTERCONNECT REVENUE", "GL FS IS Breakdown": "Total", "_actual": "74938"},
@@ -135,14 +133,43 @@ def test_aliv_other_and_msa_aliv_combine_two_captures():
     parts["CBL"].update(source_values("CBL Intercompany", intercompany)["CBL"])
     parts["CBL"].update(source_values("CBL MSA", msa)["CBL"])
     combined = combine_revenue_parts(parts)
-    assert combined["ALIV"] == {"Other": 16562.0}
+    assert combined["ALIV"] == {}
     assert combined["CBL"] == {"MSA-ALIV": 1057754.0}
 
 
 def test_combined_line_left_out_when_a_piece_is_missing():
     from automations.actuals.revenue_validation_service import combine_revenue_parts
 
-    assert combine_revenue_parts({"ALIV": {"_other_consumer": 1.0}, "CBL": {}}) == {"ALIV": {}, "CBL": {}}
+    assert combine_revenue_parts({"ALIV": {}, "CBL": {"_msa_total": 1.0}}) == {"ALIV": {}, "CBL": {}}
+
+
+def test_aliv_individual_other_comes_from_the_finance_view_tab():
+    """October: OTHER REVENUE Total 16,561 (statement 17); YTD 61,468 (statement 61)."""
+    from automations.actuals.revenue_validation_service import (
+        INDIVIDUAL_ONLY_LABELS,
+        SOURCES,
+        parse_capture,
+        source_values,
+    )
+
+    assert ("finance", "ALIV Finance View", "ALIV Monthly Revenue Forecast") in SOURCES
+    assert "ALIV Finance View" in INDIVIDUAL_ONLY_LABELS
+    rows = parse_capture(_tsv(
+        ["GL FS Revenue by Type", "GL FS IS Breakdown", "GL Sub Account Description", "Oct-26", "Grand Total"],
+        ["CONSUMER", "WEEKLY PREPAY PLANS", "PREPAID WEEKLY SUBSCRIPTION", "2,869,209", "2,869,209"],
+        ["CONSUMER", "Total", "Total", "6,605,433", "6,605,433"],
+        ["OTHER REVENUE", "OTHER REVENUE", "OTHER REVENUE", "16,561", "16,561"],
+        ["OTHER REVENUE", "Total", "Total", "16,561", "16,561"],
+        ["Grand Total", "Total", "Total", "8,927,705", "8,927,705"],
+    ), "MONTH", OCT)
+    assert source_values("ALIV Finance View", rows) == {"ALIV": {"Other": 16561.0}}
+
+
+def test_aliv_finance_view_other_is_zero_when_the_row_is_hidden():
+    from automations.actuals.revenue_validation_service import source_values
+
+    rows = [{"GL FS Revenue by Type": "CONSUMER", "GL FS IS Breakdown": "Total", "_actual": "5"}]
+    assert source_values("ALIV Finance View", rows) == {"ALIV": {"Other": 0.0}}
 
 
 def test_cbl_residential_leaves_out_smart_home():

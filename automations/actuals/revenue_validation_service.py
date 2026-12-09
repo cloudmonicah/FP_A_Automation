@@ -50,6 +50,8 @@ SOURCES = [
         "CBL Government",
         "CBL COMMERCIAL REVENUE by Sub Account Description - Monthly Actual v Budget",
     ),
+    # Individual ALIV Other = OTHER REVENUE Total row on this tab.
+    ("finance", "ALIV Finance View", "ALIV Monthly Revenue Forecast"),
     ("media", "CBL Media", "Monthly YTD Actual v Budget by Sub account"),
     # MSA-ALIV individual = this tab's Grand Total + the intercompany sub accounts.
     ("msa", "CBL MSA", "CBL COMMERCIAL REVENUE DETAILS - Monthly Actuals"),
@@ -94,6 +96,7 @@ def resolve_worksheet(path, wanted):
 INDIVIDUAL_ONLY_LABELS = {
     "CBL Government",
     "CBL Finance View",
+    "ALIV Finance View",
     "CBL Media",
     "CBL Intercompany",
     "CBL MSA",
@@ -113,6 +116,7 @@ AFFECTED_COMPANIES = {
     "ALIV Group Other": ("ALIV",),
     "CBL Government": ("CBL",),
     "CBL Finance View": ("CBL",),
+    "ALIV Finance View": ("ALIV",),
     "CBL Media": ("CBL",),
     "CBL MSA": ("CBL",),
 }
@@ -562,14 +566,10 @@ def _sub_account(row):
 def combine_revenue_parts(parts):
     """Lines built from more than one capture (individual values only).
 
-    ALIV Other = OTHER REVENUE on the Consumer tab + OTHER REVENUE on the
-    ALIV Commercial tab. MSA-ALIV = MSA REVENUE workbook total + the
-    intercompany sub accounts on the CBL Commercial tab. A line is left out
-    when any of its pieces was not captured."""
+    MSA-ALIV = MSA REVENUE workbook total + the intercompany sub accounts on
+    the CBL Commercial tab. A line is left out when any of its pieces was not
+    captured. (Individual ALIV Other comes from the ALIV Finance View tab.)"""
     result = {"ALIV": {}, "CBL": {}}
-    aliv = parts.get("ALIV", {})
-    if "_other_consumer" in aliv and "_other_corporate" in aliv:
-        result["ALIV"]["Other"] = aliv["_other_consumer"] + aliv["_other_corporate"]
     cbl = parts.get("CBL", {})
     # CBL Other = SMART HOME PRODUCTS REVENUE on the CBL Residential tab.
     if "_smart_home" in cbl:
@@ -582,7 +582,7 @@ def combine_revenue_parts(parts):
 def apply_combined_lines(values, individual_values, parts, notes):
     """Lines built from several captures, for one basis (MONTH or YTD).
 
-    - ALIV Other and CBL MSA-ALIV come from combine_revenue_parts.
+    - CBL Other and CBL MSA-ALIV come from combine_revenue_parts.
     - CBL MSA-ALIV (MSA REVENUE workbook + intercompany sub accounts) is the
       consolidated value as well as the individual one.
     - The intercompany sub accounts (420007, 420008) are in the Corporate
@@ -627,17 +627,6 @@ def source_values(label, rows):
                     },
                 )
                 for line, kind in types.items()
-            }
-            | {
-                # Half of the individual ALIV Other line (see combine_revenue_parts).
-                "_other_consumer": _optional_unique(
-                    rows,
-                    **{
-                        "Company": "ALIV",
-                        "GL FS Type": "OTHER REVENUE",
-                        "GL FS IS Breakdown": "Total",
-                    },
-                )
             }
         }
     if label == "CBL Consumer":
@@ -698,6 +687,11 @@ def source_values(label, rows):
         return {"CBL": {"_msa_total": _grand_total(rows, "CBL")}}
     if label == "CBL Government":
         return {"CBL": {"Government": unique(rows, **_lookup("CBL", "Government"))}}
+    if label == "ALIV Finance View":
+        # Tab "ALIV Monthly Revenue Forecast" (CBL Group Revenue_Finance View):
+        # the OTHER REVENUE Total row is the individual ALIV Other (0 when the
+        # tab hides the row because nothing was posted).
+        return {"ALIV": {"Other": _optional_unique(rows, **_lookup("ALIV", "Other"))}}
     if label == "CBL Finance View":
         # MSA-ALIV now comes from the MSA REVENUE workbook (combine_revenue_parts).
         return {"CBL": {"Other": unique(rows, **_lookup("CBL", "Other"))}}
