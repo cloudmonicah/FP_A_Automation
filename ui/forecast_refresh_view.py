@@ -276,6 +276,19 @@ class ForecastRefreshView(tb.Frame):
             style="primary-outline",
             command=self._start_validation,
         )
+        tb.Separator(grid).grid(row=6, column=0, columnspan=5, sticky="ew", pady=6)
+        self.publish_buttons, self.publish_status_vars = self._step_row(
+            grid,
+            row=7,
+            title="4.  Publish",
+            button_text="Publish",
+            style="success-outline",
+            command=self._start_publish,
+        )
+        self.step3_results = {}
+        for category in FORECAST_CATEGORIES:
+            self.publish_status_vars[category].set("After Step 3 passes")
+        self._refresh_publish_state()
 
     def _step_row(self, grid, *, row, title, button_text, style, command):
         """One step: a button and a status line per category."""
@@ -508,20 +521,21 @@ class ForecastRefreshView(tb.Frame):
             forecast_year=int(self.forecast_year_combo.get()),
             forecast_start=self._forecast_start(),
         )
-        chosen = self.tableau_forecast_type_var.get().strip() or period["forecast_type"]
+        chosen = self.tableau_forecast_type_var.get().strip() or period["default_tableau_forecast_type"]
         period["tableau_forecast_type"] = check_tableau_forecast_type(chosen, period["fiscal_year"])
         return period
 
     def _tableau_type_choices(self) -> list[str]:
-        """The selected month's Forecast Type and the two before it."""
+        """The previous month's Forecast Type (the default), then the selected
+        month's and the one two months back."""
         month = MONTH_LOOKUP[self.forecast_month_combo.get()]
         year = int(self.forecast_year_combo.get())
-        fiscal = self.fiscal_year_combo.get()
         choices = []
         for _ in range(3):
+            fiscal = f"FY{str(year + 1 if month >= 7 else year)[-2:]}"
             choices.append(f"{fiscal} Forecast_{month:02d}{year}")
             month, year = (12, year - 1) if month == 1 else (month - 1, year)
-        return choices
+        return [choices[1], choices[0], choices[2]]
 
     def _checked_period(self) -> dict | None:
         """The period, or None after telling the user what is wrong with it."""
@@ -662,6 +676,30 @@ class ForecastRefreshView(tb.Frame):
     def _set_validate_state(self, state: str) -> None:
         for button in self.validate_buttons.values():
             button.configure(state=state)
+        # Publish follows the other steps, but only where Step 3 passed.
+        if state == "normal":
+            self._refresh_publish_state()
+        else:
+            for button in getattr(self, "publish_buttons", {}).values():
+                button.configure(state="disabled")
+
+    def _category_passed(self, category: str) -> bool:
+        """Step 3 ran for this category in this session, with no fail or action."""
+        result = getattr(self, "step3_results", {}).get(category)
+        if not result:
+            return False
+        statuses = [
+            item.get("status")
+            for item in result.get("results", [])
+            if item.get("category", category) == category
+        ]
+        return "PASS" in statuses and not any(
+            s in ("FAIL", "ACTION REQUIRED") for s in statuses
+        )
+
+    def _refresh_publish_state(self) -> None:
+        for category, button in getattr(self, "publish_buttons", {}).items():
+            button.configure(state="normal" if self._category_passed(category) else "disabled")
 
     def _set_populate_state(self, state: str) -> None:
         for button in self.populate_buttons.values():
@@ -783,6 +821,13 @@ class ForecastRefreshView(tb.Frame):
             "",
             self._formula_check_line(excel.get("formula_audits") or []),
         ]
+        months_selected = period.get("months_selected") or {}
+        if months_selected:
+            lines += ["", "These Tableau tabs did not show every month of the fiscal year; "
+                      "all months were selected before Tableau opened:"]
+            lines += [f"  - {tab}" for tab in list(months_selected)[:8]]
+            if len(months_selected) > 8:
+                lines.append(f"  ...and {len(months_selected) - 8} more (see the log).")
         if failures:
             lines += ["", "These could not be created:"]
             lines += [f"  - {item['file']}: {item['error']}" for item in failures[:8]]
@@ -1022,6 +1067,10 @@ class ForecastRefreshView(tb.Frame):
 
     def _validation_complete(self, category: str, result: dict) -> None:
         get_attention(self)
+        self.step3_results[category] = result
+        self.publish_status_vars[category].set(
+            "Ready to publish" if self._category_passed(category) else "Step 3 did not pass"
+        )
         passed = int(result.get("passed", 0))
         failed = int(result.get("failed", 0))
         action = int(result.get("action_required", 0))
@@ -1046,6 +1095,159 @@ class ForecastRefreshView(tb.Frame):
         (messagebox.showwarning if attention else messagebox.showinfo)(
             f"Validate - {category}",
             message,
+            parent=self.winfo_toplevel(),
+        )
+
+    # =========================================================
+    # STEP 4 - PUBLISH TO TABLEAU SERVER
+    # =========================================================
+
+    def _start_publish(self, category: str) -> None:
+        from automations.forecast.publish_service import publishable_workbooks
+
+        if not self._category_passed(category):
+            messagebox.showinfo(
+                f"Publish - {category}",
+                f"Run Step 3 for {category} first. Publishing is available once every "
+                "checked sheet passes.",
+                parent=self.winfo_toplevel(),
+            )
+            return
+        period = self._checked_period()
+        if period is None:
+            return
+        plan = publishable_workbooks(category, self.step3_results[category])
+        if not plan["publish"]:
+            messagebox.showinfo(
+                f"Publish - {category}",
+                "No workbook in this category passed Step 3.",
+                parent=self.winfo_toplevel(),
+            )
+            return
+        listing = "\n".join(f"  - {path.name}" for path in plan["publish"])
+        skipped = "\n".join(f"  - {name}: {reason}" for name, reason in plan["skipped"])
+        if not messagebox.askyesno(
+            f"Publish - {category}",
+            f"Publish {len(plan['publish'])} {category} workbook(s) to Tableau Server?\n\n"
+            f"Forecast Start: {period['forecast_start']:%m/%d/%Y}\n"
+            f"Forecast Type: {period['tableau_forecast_type']}\n\n"
+            "Each workbook is set to this period and saved, then published over the "
+            "workbook already on the server (same project and name).\n\n"
+            f"{listing}"
+            + (f"\n\nNot published:\n{skipped}" if skipped else ""),
+            parent=self.winfo_toplevel(),
+        ):
+            return
+        credentials = self._ask_server_credentials()
+        if credentials is None:
+            return
+        if not confirm_close_tableau(self):
+            return
+        validation_folder = get_forecast_validation_output_folder(
+            fiscal_year=period["fiscal_year"],
+            forecast_month=period["forecast_month"],
+            forecast_year=period["forecast_year"],
+            create=True,
+        )
+        inputs = {
+            "category": category,
+            "step3_result": self.step3_results[category],
+            "forecast_start": period["forecast_start"],
+            "forecast_type": period["tableau_forecast_type"],
+            "log_folder": validation_folder / "Publish Logs",
+            **credentials,
+        }
+        self._set_busy(True)
+        self.publish_status_vars[category].set("Publishing...")
+        self.status_var.set(f"Publishing {category}")
+        self.status_description_var.set(
+            "Setting the period in each workbook and publishing it to Tableau Server."
+        )
+        threading.Thread(target=self._run_publish, args=(inputs,), daemon=True).start()
+
+    def _ask_server_credentials(self) -> dict | None:
+        """Tableau Server user name and password for this run only (never saved)."""
+        import getpass
+
+        dialog = tb.Toplevel(self.winfo_toplevel())
+        dialog.title("Sign in to Tableau Server")
+        dialog.transient(self.winfo_toplevel())
+        dialog.resizable(False, False)
+        frame = tb.Frame(dialog, padding=16)
+        frame.pack(fill="both", expand=True)
+        tb.Label(
+            frame,
+            text="Your Tableau Server sign-in. It is used for this publish only and is not saved.",
+            wraplength=320,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        username = tb.StringVar(value=getpass.getuser())
+        password = tb.StringVar()
+        tb.Label(frame, text="User name").grid(row=1, column=0, sticky="w", pady=4)
+        user_entry = tb.Entry(frame, textvariable=username, width=30)
+        user_entry.grid(row=1, column=1, pady=4)
+        tb.Label(frame, text="Password").grid(row=2, column=0, sticky="w", pady=4)
+        password_entry = tb.Entry(frame, textvariable=password, show="*", width=30)
+        password_entry.grid(row=2, column=1, pady=4)
+        answer = {}
+
+        def ok(_event=None):
+            if username.get().strip() and password.get():
+                answer["username"] = username.get().strip()
+                answer["password"] = password.get()
+                dialog.destroy()
+
+        buttons = tb.Frame(frame)
+        buttons.grid(row=3, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        tb.Button(buttons, text="Sign in and publish", bootstyle="success", command=ok).pack(
+            side="left", padx=(0, 6)
+        )
+        tb.Button(buttons, text="Cancel", bootstyle="secondary-outline", command=dialog.destroy).pack(
+            side="left"
+        )
+        dialog.bind("<Return>", ok)
+        dialog.bind("<Escape>", lambda _e: dialog.destroy())
+        password_entry.focus_set()
+        dialog.grab_set()
+        self.wait_window(dialog)
+        return answer or None
+
+    def _run_publish(self, inputs: dict) -> None:
+        from automations.forecast.publish_service import publish_category
+
+        category = inputs["category"]
+        try:
+            result = publish_category(**inputs)
+            self.after(0, lambda r=result, c=category: self._publish_complete(c, r))
+        except Exception as exc:
+            log.exception("Error in %s", type(self).__name__)
+            self.after(0, lambda e=exc, c=category: self._publish_failed(c, e))
+
+    def _publish_failed(self, category: str, error: Exception) -> None:
+        self.publish_status_vars[category].set("Stopped - see message")
+        self._process_failed(error)
+
+    def _publish_complete(self, category: str, result: dict) -> None:
+        get_attention(self, success=not result["failed"])
+        self.prepare_button.configure(state="normal")
+        self._set_populate_state("normal")
+        self._set_validate_state("normal")
+        self.publish_status_vars[category].set(
+            f"{result['published']} published"
+            + (f", {result['failed']} failed" if result["failed"] else "")
+            + (f", {result['skipped']} skipped" if result["skipped"] else "")
+        )
+        self.status_var.set(f"{category} published" if not result["failed"] else "Publish needs attention")
+        self.status_description_var.set(result.get("log_file") or "")
+        lines = [
+            f"{item['status'].title()}: {item['workbook']}"
+            + (f"\n    {item['note']}" if item.get("note") else "")
+            for item in result["results"]
+        ]
+        (messagebox.showwarning if result["failed"] else messagebox.showinfo)(
+            f"Publish - {category}",
+            f"{result['published']} workbook(s) published, {result['failed']} failed, "
+            f"{result['skipped']} not published.\n\n" + "\n".join(lines[:25]),
             parent=self.winfo_toplevel(),
         )
 

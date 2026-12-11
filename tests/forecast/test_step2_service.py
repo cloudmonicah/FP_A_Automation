@@ -184,7 +184,7 @@ def test_step_2_writes_only_workbooks_to_the_output_folder(tmp_path, monkeypatch
     wb.save(output / "FY27 OPEX Legal_Oct Forecast.xlsx")
 
     twb = tmp_path / "FY27 Forecast.twb"
-    twb.write_text(TWB.format(start="2026-10-01", ftype="FY27 Forecast_102026")
+    twb.write_text(TWB.format(start="2026-10-01", ftype="FY27 Forecast_092026")
                    .replace("<worksheets>", "<worksheets><worksheet name='ALIV Legal' />"), encoding="utf-8")
 
     route = {"tableau_worksheet": "ALIV Legal", "workbook": "FY27 OPEX Legal_Aug Forecast.xlsx",

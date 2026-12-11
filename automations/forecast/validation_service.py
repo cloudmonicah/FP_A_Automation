@@ -10,6 +10,14 @@ import re
 
 from openpyxl import load_workbook
 
+from .period_filters import (
+    describe_months,
+    fiscal_end_year,
+    missing_fiscal_months,
+    previous_forecast_type,
+    select_all_fiscal_months,
+)
+
 # ============================================================
 # GENERAL HELPERS
 # ============================================================
@@ -203,6 +211,17 @@ def _looks_like_month(header) -> bool:
     return bool(re.fullmatch(r"[A-Za-z]{3}[- ]\d{2,4}", str(header or "").strip()))
 
 
+def _number_like_column(rows: list[dict], key) -> bool:
+    """A column whose filled cells are all figures (a measure, not a label)."""
+    values = [str(row.get(key)).strip().rstrip("%") for row in rows if str(row.get(key) or "").strip()]
+    try:
+        for value in values:
+            _number(value)
+    except ValueError:
+        return False
+    return bool(values)
+
+
 def _is_total_label(value) -> bool:
     return _norm(value) in {"total", "grand total"}
 
@@ -212,9 +231,14 @@ def get_individual_tableau_grand_total(
     company: str | None = None,
     exclude: dict | None = None,
     include: dict | None = None,
+    value_column: str = "Grand Total",
 ) -> float:
     """
     The individual tab's total for this sheet, read from the copied table.
+
+    ``value_column`` is the figure column: "Grand Total" on a monthly tab,
+    or e.g. "Annual Forecast" on an account summary tab (Measure Names
+    across the columns); it is only supported with ``include``.
 
     In order:
       * ``exclude`` (e.g. {"GL Sub Account Description": [...]}): the sum of
@@ -231,6 +255,19 @@ def get_individual_tableau_grand_total(
         raise RuntimeError("Individual Tableau crosstab returned no rows.")
 
     labels = _label_columns(tableau_rows[0])
+
+    if value_column != "Grand Total":
+        if not include:
+            raise RuntimeError("A value column other than Grand Total needs an include selection.")
+        found = [key for key in tableau_rows[0] if _norm(key) == _norm(value_column)]
+        if not found:
+            raise PlainLanguageError(
+                f'The individual Tableau tab has no "{value_column}" column. '
+                "Check that the tab still shows it."
+            )
+        value_column = found[0]
+        # The other measures (Var %, Annual Budget ...) are figures, not labels.
+        labels = [key for key in labels if not _number_like_column(tableau_rows, key)]
 
     if include:
         # The sheet is the tab's lines that match its consolidated tab's
@@ -252,7 +289,7 @@ def get_individual_tableau_grand_total(
                 continue
             if any(_norm(row.get(column)) in values for column, values in dropped.items()):
                 continue
-            total += _number(row.get("Grand Total")) or 0.0
+            total += _number(row.get(value_column)) or 0.0
             matched += 1
         if not matched:
             raise PlainLanguageError(
@@ -389,10 +426,14 @@ def validate_route_from_tableau_rows(
     target_month_abbr: str,
     tableau_rows: list[dict],
     tolerance: float = 1000.00,
+    fiscal_end: int | None = None,
 ) -> dict:
     """
     Validate one completed forecast route against already
     extracted individual Tableau rows.
+
+    ``fiscal_end`` (2027 for FY27): when given, months of July-June that
+    have no column in the copy are named in the note.
 
     Routes requiring additional filtering are deliberately
     blocked from PASS/FAIL validation.
@@ -437,11 +478,16 @@ def validate_route_from_tableau_rows(
         worksheet_name=route["excel_sheet"],
     )
 
+    # Every month is selected in the tab before it opens, so a month missing
+    # from the copy had no figures in Tableau: noted, not an error.
+    missing = missing_fiscal_months(tableau_rows[0].keys(), fiscal_end) if fiscal_end and tableau_rows else []
+
     raw_tableau_total = get_individual_tableau_grand_total(
         tableau_rows,
         company=route.get("company_filter"),
         exclude=route.get("individual_exclude"),
         include=route.get("individual_include"),
+        value_column=route.get("individual_value_column") or "Grand Total",
     )
 
     adjusted_tableau_total = apply_validation_sign_rule(
@@ -464,7 +510,7 @@ def validate_route_from_tableau_rows(
         "tableau_grand_total": (comparison["tableau_grand_total"]),
         "variance": comparison["variance"],
         "status": comparison["status"],
-        "note": "",
+        "note": (f"Tableau had no figures for {describe_months(missing)}." if missing else ""),
     }
 
 
@@ -506,6 +552,7 @@ def _prepare_individual_forecast_copy(
     forecast_start: date,
     forecast_type: str | None = None,
     filter_company: bool = False,
+    select_all_months: bool = True,
 ) -> dict:
     """
     Set one individual Tableau workbook to the period, saving the file itself.
@@ -513,7 +560,10 @@ def _prepare_individual_forecast_copy(
     This follows the proven old _prepare_individual_forecast_copy rules:
     update the period controls (Forecast Start and Forecast Type / Forecast
     Measure) and, only for a group tab shared by ALIV and CBL
-    (``filter_company``), the Company filter. Every other saved filter stays.
+    (``filter_company``), the Company filter. Every other saved filter stays,
+    except the GL Posting Date filter: a forecast tab must show every month
+    of the fiscal year, so a partial month selection is set back to all
+    months (``select_all_months``).
     """
     import xml.etree.ElementTree as ET
 
@@ -544,6 +594,15 @@ def _prepare_individual_forecast_copy(
 
     target_sheet = target_sheets[0]
     tab = target_sheet.get("name")  # the tab's name as saved in the workbook
+
+    # --------------------------------------------------------
+    # MONTHS - every month of the fiscal year must be selected.
+    # --------------------------------------------------------
+    months_changed = (
+        select_all_fiscal_months(target_sheet, fiscal_end_year(forecast_start))
+        if select_all_months
+        else []
+    )
 
     # --------------------------------------------------------
     # FORECAST START
@@ -660,15 +719,12 @@ def _prepare_individual_forecast_copy(
             f'Multiple Forecast Type filters on individual forecast tab "{tab}".'
         )
 
-    # Forecast Type comes from the selected forecast month (FY27
-    # Forecast_102026 for October).
+    # Forecast Type is the page's Tableau Forecast Type; by default the
+    # month before Forecast Start (October 2026 -> FY27 Forecast_092026).
     if forecast_type:
         forecast_type_value = str(forecast_type).strip()
     else:
-        fiscal_end = (
-            forecast_start.year + 1 if forecast_start.month >= 7 else forecast_start.year
-        )
-        forecast_type_value = f"FY{str(fiscal_end)[-2:]} Forecast_{forecast_start:%m%Y}"
+        forecast_type_value = previous_forecast_type(forecast_start)
 
     if forecast_filters:
         selected = forecast_filters[0].findall(".//groupfilter[@function='member']")
@@ -850,6 +906,7 @@ def _prepare_individual_forecast_copy(
         "forecast_start_value": forecast_start_value,
         "forecast_type": forecast_type_value,
         "period_mode": period_mode,
+        "months_changed": months_changed,
     }
 
 
@@ -1033,6 +1090,9 @@ def run_grouped_individual_validation(
                     company=route.get("company_filter"),
                     forecast_start=forecast_start,
                     forecast_type=forecast_type,
+                    # A tab saved filtered to one company (Below the Line)
+                    # is switched to this route's company.
+                    filter_company=bool(route.get("individual_filter_company")),
                 )
                 record["forecast_start"] = preparation["forecast_start_value"]
                 record["forecast_type"] = preparation["forecast_type"]
@@ -1056,10 +1116,15 @@ def run_grouped_individual_validation(
                     target_month_abbr=target_month_abbr,
                     tableau_rows=tableau_rows,
                     tolerance=tolerance,
+                    fiscal_end=fiscal_end_year(forecast_start),
                 )
                 result["forecast_start"] = preparation["forecast_start_value"]
                 result["forecast_type"] = preparation["forecast_type"]
                 result["period_mode"] = preparation["period_mode"]
+                if preparation["months_changed"]:
+                    note = ("Months were missing from the Tableau tab and were selected before checking: "
+                            + "; ".join(preparation["months_changed"]))
+                    result["note"] = (result.get("note") + " | " if result.get("note") else "") + note
                 return result
             finally:
                 if opened:

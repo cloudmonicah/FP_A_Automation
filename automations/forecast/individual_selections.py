@@ -88,32 +88,30 @@ SELECTIONS = {
         # Not checkable in the individual tab's rows: GL Business Code (include 4), Type (include 4)
     },
     ('FY27 OPEX Engineering & Technology', 'Facilities - ALIV'): {
-        "individual_tableau_workbook": 'Group Premises & Facilities_ALL Departments.twb',
-        "individual_tableau_worksheet": 'Monthly Forecast',
+        # Checked against Engineering's own account summary (Annual Forecast,
+        # FACILITIES rows), not Group Premises & Facilities - December 2026.
+        "individual_tableau_workbook": 'Engineering.twb',
+        "individual_tableau_worksheet": 'ALIV Engineering - Account Summary by Subdepartment _ Actual v Budget v Forecast',
         "validation_status": "confirmed",
+        "individual_value_column": 'Annual Forecast',
         "individual_include": {
-            'Company': [
-                'ALIV',
-            ],
             'GL FS Category': [
                 'FACILITIES',
             ],
         },
-        # Not checkable in the individual tab's rows: Type (include 4)
     },
     ('FY27 OPEX Engineering & Technology', 'Facilities- CBL'): {
-        "individual_tableau_workbook": 'Group Premises & Facilities_ALL Departments.twb',
-        "individual_tableau_worksheet": 'Monthly Forecast',
+        # Checked against Engineering's own account summary (Annual Forecast,
+        # FACILITIES rows), not Group Premises & Facilities - December 2026.
+        "individual_tableau_workbook": 'Engineering.twb',
+        "individual_tableau_worksheet": 'CBL Engineering - Account Summary by Subdepartment _ Actual v Budget v Forecast',
         "validation_status": "confirmed",
+        "individual_value_column": 'Annual Forecast',
         "individual_include": {
-            'Company': [
-                'CBL',
-            ],
             'GL FS Category': [
                 'FACILITIES',
             ],
         },
-        # Not checkable in the individual tab's rows: GL Business Code (include 5), Type (include 4)
     },
     ('FY27 OPEX Customer Experience & Contact Center', 'ALIV'): {
         "individual_tableau_workbook": 'Customer Experience & Contact Center.twb',
@@ -554,25 +552,6 @@ SELECTIONS = {
             ],
         },
         # Not checkable in the individual tab's rows: GL Business Code (include 5), Type (include 4), Zero Filter (copy)_1422293069252046848 (include 1)
-    },
-    ('FY27 ALIV DIRECT COSTS COMMISSIONS SERVICE FEES', 'ALIV'): {
-        "individual_tableau_workbook": 'Cable Bahamas Group Direct Costs_Finance.twb',
-        "individual_tableau_worksheet": 'Direct Cost Forecast ',
-        "validation_status": "confirmed",
-        "individual_include": {
-            'Company': [
-                'ALIV',
-            ],
-            'GL Account Mapping': [
-                'SERVICE FEES',
-                'TOP UP & PLAN COMMISSION',
-            ],
-            'GL Sub Account Description': [
-                'BANK & CREDIT CARD FEES',
-                'COMMISSIONS - OTHER SERVICE COMMISSIONS & BANK CHA',
-            ],
-        },
-        # Not checkable in the individual tab's rows: GL Business Code (include 8), GL FS Category (include 24)
     },
     ('FY27 ALIV DIRECT COSTS (CONSUMER SALES) COMMISSIONS', 'ALIV'): {
         "individual_tableau_workbook": 'Cable Bahamas Group Direct Costs_Consumer Sales.twb',

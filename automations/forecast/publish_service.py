@@ -1,0 +1,285 @@
+"""Step 4: publish the individual Tableau workbooks that passed Step 3.
+
+For each workbook:
+1. Set the period in the saved .twb (no Tableau Desktop): every Forecast Start
+   parameter gets the forecast start date, and every Forecast Type filter
+   (worksheets, data-source filters and "All Using This Data Source" filters)
+   gets the forecast type in place of its monthly "FYxx Forecast_MMYYYY" value.
+   The file is written to a temporary file, checked, then put in place.
+2. Publish the saved file to Tableau Server through the REST API, overwriting
+   the workbook already there: it is found by the server ID the .twb records
+   (<repository-location id="Legal" path="/workbooks"/>) and keeps its project,
+   name and tab setting.
+
+Only workbooks whose every checked Step 3 sheet passed are published.
+"""
+from __future__ import annotations
+
+import os
+import re
+import xml.etree.ElementTree as ET
+from datetime import date, datetime
+from pathlib import Path
+
+TABLEAU_USER_NAMESPACE = "http://www.tableausoftware.com/xml/user"
+MONTHLY_FORECAST = re.compile(r"FY\d{2} Forecast_\d{6}", re.I)
+
+# Keep Tableau's own "user:" prefix when the file is written back.
+ET.register_namespace("user", TABLEAU_USER_NAMESPACE)
+
+
+def _key(value) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+
+
+# ============================================================
+# WHICH WORKBOOKS
+# ============================================================
+
+
+def publishable_workbooks(category: str, step3_result: dict) -> dict:
+    """Split a category's workbooks by their Step 3 results.
+
+    Returns {"publish": [Path], "skipped": [(workbook name, reason)]}. A
+    workbook is published only if at least one of its sheets passed and none
+    failed or needed action. Sheets not checked automatically (NOT VALIDATED)
+    do not block a workbook that has other passing sheets.
+    """
+    from automations.forecast.mapping import routes_for
+
+    folders = {}
+    for route in routes_for([category]):
+        name = route.get("individual_tableau_workbook")
+        folder = route.get("individual_tableau_folder")
+        if name and folder:
+            folders.setdefault(_key(name), Path(folder) / name)
+    by_workbook: dict[str, list[str]] = {}
+    for item in step3_result.get("results", []):
+        if item.get("category", category) != category:
+            continue
+        name = item.get("individual_tableau_workbook")
+        if not name:
+            continue
+        by_workbook.setdefault(_key(name), []).append(str(item.get("status") or ""))
+    publish, skipped = [], []
+    for key, path in folders.items():
+        statuses = by_workbook.get(key, [])
+        blocking = [s for s in statuses if s in ("FAIL", "ACTION REQUIRED", "PENDING")]
+        if blocking:
+            skipped.append((path.name, f"Step 3: {len(blocking)} sheet(s) did not pass"))
+        elif "PASS" not in statuses:
+            skipped.append((path.name, "Step 3 did not check this workbook"))
+        else:
+            publish.append(path)
+    return {"publish": publish, "skipped": skipped}
+
+
+# ============================================================
+# SET THE PERIOD IN THE .TWB
+# ============================================================
+
+
+def set_workbook_period(path, forecast_start: date, forecast_type: str) -> dict:
+    """Set Forecast Start and Forecast Type everywhere in the saved workbook."""
+    path = Path(path)
+    tree = ET.parse(path)
+    root = tree.getroot()
+    start_value = f"#{forecast_start:%Y-%m-%d}#"
+    parameters = [
+        column
+        for column in root.iter("column")
+        if "param-domain-type" in column.attrib
+        and any(_key(column.get(f)) == "forecaststart" for f in ("caption", "name"))
+    ]
+    if not parameters:
+        raise ValueError(f"{path.name}: no Forecast Start parameter found.")
+    for column in parameters:
+        column.set("value", start_value)
+        calculation = column.find("calculation")
+        if calculation is not None:
+            calculation.set("formula", start_value)
+        members = column.find("members")
+        if members is not None and not any(m.get("value") == start_value for m in members):
+            ET.SubElement(members, "member", value=start_value)
+    type_filters = 0
+    for item in root.iter("filter"):
+        if not item.get("column", "").endswith("[none:Forecast Type:nk]"):
+            continue
+        monthly = [
+            member
+            for member in item.iter("groupfilter")
+            if member.get("function") == "member"
+            and MONTHLY_FORECAST.fullmatch(member.get("member", "").strip('"'))
+        ]
+        if len(monthly) > 1:
+            raise ValueError(f"{path.name}: a Forecast Type filter selects more than one monthly forecast.")
+        if monthly:
+            monthly[0].set("member", f'"{forecast_type}"')
+            type_filters += 1
+    temporary = path.with_name(f"{path.stem}.publishing.tmp")
+    tree.write(temporary, encoding="utf-8", xml_declaration=True)
+    check = ET.parse(temporary).getroot()
+    if not any(
+        c.get("value") == start_value
+        for c in check.iter("column")
+        if "param-domain-type" in c.attrib
+    ):
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError(f"{path.name}: Forecast Start could not be verified after saving.")
+    os.replace(temporary, path)
+    return {
+        "forecast_start": start_value,
+        "forecast_type": forecast_type,
+        "parameters": len(parameters),
+        "forecast_type_filters": type_filters,
+    }
+
+
+def server_details(path) -> dict:
+    """Server address, site and workbook ID recorded in a published .twb."""
+    root = ET.parse(path).getroot()
+    location = root.find("./repository-location")
+    if location is None or not location.get("id"):
+        raise ValueError(f"{Path(path).name} has never been published (no server ID in the file).")
+    connection = next(
+        (c for c in root.iter("connection") if c.get("class") == "sqlproxy" and c.get("server")),
+        None,
+    )
+    server = None
+    if connection is not None:
+        scheme = "https" if connection.get("channel") == "https" else "http"
+        port = connection.get("port")
+        default = "443" if scheme == "https" else "80"
+        server = f"{scheme}://{connection.get('server')}" + (
+            f":{port}" if port and port != default else ""
+        )
+    return {"content_url": location.get("id"), "site": location.get("site") or "", "server": server}
+
+
+# ============================================================
+# PUBLISH
+# ============================================================
+
+
+class TableauServerPublisher:
+    """Signs in once and overwrites workbooks in their current project."""
+
+    def __init__(self, server_url: str, username: str, password: str, site: str = ""):
+        import tableauserverclient as TSC
+
+        self._tsc = TSC
+        self.server = TSC.Server(server_url, use_server_version=True)
+        self.server.auth.sign_in(TSC.TableauAuth(username, password, site_id=site))
+
+    def close(self):
+        try:
+            self.server.auth.sign_out()
+        except Exception:
+            pass
+
+    def find(self, content_url: str):
+        TSC = self._tsc
+        options = TSC.RequestOptions()
+        options.filter.add(
+            TSC.Filter(TSC.RequestOptions.Field.ContentUrl, TSC.RequestOptions.Operator.Equals, content_url)
+        )
+        found, _ = self.server.workbooks.get(options)
+        if len(found) != 1:
+            raise ValueError(
+                f'Expected one workbook on Tableau Server with ID "{content_url}"; found {len(found)}.'
+            )
+        return found[0]
+
+    def publish(self, path, content_url: str) -> dict:
+        TSC = self._tsc
+        existing = self.find(content_url)
+        item = TSC.WorkbookItem(project_id=existing.project_id, name=existing.name, show_tabs=existing.show_tabs)
+        published = self.server.workbooks.publish(item, str(path), TSC.Server.PublishMode.Overwrite)
+        return {
+            "project": existing.project_name,
+            "name": published.name,
+            "updated_at": str(getattr(published, "updated_at", "") or ""),
+            "webpage_url": getattr(published, "webpage_url", "") or "",
+        }
+
+
+def publish_category(
+    *,
+    category: str,
+    step3_result: dict,
+    forecast_start: date,
+    forecast_type: str,
+    username: str,
+    password: str,
+    log_folder=None,
+    publisher_factory=None,
+) -> dict:
+    """Set the period in, save and publish every workbook of ``category`` that passed Step 3."""
+    plan = publishable_workbooks(category, step3_result)
+    results = [
+        {"workbook": name, "status": "SKIPPED", "note": reason} for name, reason in plan["skipped"]
+    ]
+    from shared.friendly_errors import explain
+
+    publisher = None
+    if plan["publish"]:
+        # Sign in once, before any workbook file is changed.
+        try:
+            details = server_details(plan["publish"][0])
+            factory = publisher_factory or TableauServerPublisher
+            publisher = factory(details["server"], username, password, details["site"])
+        except Exception as exc:
+            note = f"Tableau Server sign-in failed: {explain(exc)}"
+            results += [{"workbook": p.name, "status": "FAILED", "note": note} for p in plan["publish"]]
+            plan["publish"] = []
+    try:
+        for path in plan["publish"]:
+            record = {"workbook": path.name, "status": "FAILED", "note": ""}
+            results.append(record)
+            try:
+                if not path.is_file():
+                    raise FileNotFoundError(f"{path} was not found.")
+                details = server_details(path)
+                period = set_workbook_period(path, forecast_start, forecast_type)
+                print(f"Step 4 {category}: saved {path.name} | {period}", flush=True)
+                published = publisher.publish(path, details["content_url"])
+                record.update(
+                    status="PUBLISHED",
+                    project=published.get("project"),
+                    note=f"Published to {published.get('project')} as {published.get('name')}",
+                    url=published.get("webpage_url", ""),
+                )
+                print(f"Step 4 {category}: published {path.name} -> {published}", flush=True)
+            except Exception as exc:
+                record["note"] = explain(exc)
+                print(f"Step 4 {category}: {path.name} failed: {exc}", flush=True)
+    finally:
+        if publisher is not None:
+            publisher.close()
+    published = sum(r["status"] == "PUBLISHED" for r in results)
+    failed = sum(r["status"] == "FAILED" for r in results)
+    log_file = None
+    if log_folder:
+        log_folder = Path(log_folder)
+        log_folder.mkdir(parents=True, exist_ok=True)
+        log_file = log_folder / f"Step 4 Publish {category} {datetime.now():%Y%m%d_%H%M%S}.log"
+        log_file.write_text(
+            "\n".join(
+                [
+                    f"Step 4 publish: {category}",
+                    f"Forecast Start: {forecast_start:%m/%d/%Y}  Forecast Type: {forecast_type}",
+                    f"Published {published}, failed {failed}, skipped {len(results) - published - failed}",
+                    "",
+                ]
+                + [f"{r['status']:<10} {r['workbook']}  {r.get('note', '')}" for r in results]
+            ),
+            encoding="utf-8",
+        )
+    return {
+        "category": category,
+        "published": published,
+        "failed": failed,
+        "skipped": len(results) - published - failed,
+        "results": results,
+        "log_file": str(log_file) if log_file else None,
+    }

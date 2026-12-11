@@ -621,6 +621,9 @@ FORECAST_ROUTES = [
         "individual_tableau_worksheet": "Group Below the Line Details_ Monthly Forecast",
         "company_filter": "CBL",
         "validation_status": "confirmed",
+        # The tab is one company at a time (saved as CBL): set its Company
+        # filter to this sheet's company before reading it.
+        "individual_filter_company": True,
     },
     {
         "tableau_worksheet": "ALIV Below the Line Details_ Monthly",
@@ -632,20 +635,14 @@ FORECAST_ROUTES = [
         "individual_tableau_worksheet": "Group Below the Line Details_ Monthly Forecast",
         "company_filter": "ALIV",
         "validation_status": "confirmed",
+        # The tab is one company at a time (saved as CBL): set its Company
+        # filter to this sheet's company before reading it.
+        "individual_filter_company": True,
     },
     # ---------------- DIRECT COST ----------------
-    {
-        "tableau_worksheet": "ALIV Direct Cost (FINANCE) - COMMISSIONS_SERVICE FEES Forecast",
-        "workbook": "FY27 ALIV DIRECT COSTS COMMISSIONS SERVICE FEES_Aug Forecast.xlsx",
-        "excel_sheet": "ALIV",
-        "individual_tableau_folder": workbook_path("Direct Cost"),
-        "category": "Direct Cost",
-        "individual_tableau_workbook": "Cable Bahamas Group Direct Costs_Finance.twb",
-        "individual_tableau_worksheet": "Group Direct Cost Forecast ",
-        "company_filter": "ALIV",
-        "validation_status": "needs_filter",
-        "validation_filter_note": "Finance commissions/service fees",
-    },
+    # "FY27 ALIV DIRECT COSTS COMMISSIONS SERVICE FEES" was removed (December
+    # 2026): it was a copy of "FY27 ALIV DIRECT COSTS (FINANCE) COMMISSIONS
+    # SERVICE FEES" under an older name, and the department deleted that file.
     {
         "tableau_worksheet": "ALIV Direct Cost (CONSUMER SALES) - COMMISSIONS Forecast",
         "workbook": "FY27 ALIV DIRECT COSTS (CONSUMER SALES) COMMISSIONS_Aug Forecast.xlsx",

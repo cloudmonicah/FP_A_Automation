@@ -46,10 +46,12 @@ def test_sets_forecast_start_and_the_chosen_forecast_type_filter(twb):
     assert period["forecast_type_updates"] == 1
 
 
-def test_tableau_forecast_type_defaults_to_the_selected_month(twb):
+def test_tableau_forecast_type_defaults_to_the_previous_month(twb):
+    # The October forecast reads Tableau at September's Forecast Type.
     period = service.set_consolidated_forecast_period(twb, "FY27", 10, 2026)
-    assert "FY27 Forecast_102026" in twb.read_text(encoding="utf-8")
-    assert period["tableau_forecast_type"] == "FY27 Forecast_102026"
+    assert "FY27 Forecast_092026" in twb.read_text(encoding="utf-8")
+    assert period["tableau_forecast_type"] == "FY27 Forecast_092026"
+    assert period["forecast_type"] == "FY27 Forecast_102026"  # Excel's column
 
 
 def test_a_backup_is_kept_once(twb, tmp_path):

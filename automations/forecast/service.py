@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 from openpyxl import Workbook
 
 from .excel_service import (
+    AUDIT_INDEX_SHEET,
     create_forecast_refresh,
     forecast_type_for,
     populate_forecast_sheet_from_audit,
@@ -31,6 +32,9 @@ from shared.forecast_validation_report import (
     write_forecast_validation_report,
 )
 from .validation_service import run_grouped_individual_validation
+# A month with no figures in Tableau has no column in the copy, so months are
+# made complete by selecting them in the .twb (Step 1), not by checking columns.
+from .period_filters import previous_forecast_type, select_all_fiscal_months
 
 MONTH_ABBR = {
     1: "Jan",
@@ -72,8 +76,9 @@ def build_forecast_period(
     start = forecast_start or default_forecast_start(forecast_month, forecast_year)
     if start.day != 1:
         raise PlainLanguageError("Forecast Start must be the 1st of a month, for example 10/01/2026.")
-    # Forecast Type is the selected month (October -> FY27 Forecast_102026),
-    # whatever Forecast Start is set to.
+    # Forecast Type for the Excel workbooks is the selected month (October ->
+    # FY27 Forecast_102026). Tableau is read at the previous month's Forecast
+    # Type (FY27 Forecast_092026) unless the page says otherwise.
     forecast_type = forecast_type_for(fiscal_year, forecast_month, forecast_year)
 
     return {
@@ -83,6 +88,7 @@ def build_forecast_period(
         "forecast_start": start,
         "forecast_start_tableau": f"#{start:%Y-%m-%d}#",
         "forecast_type": forecast_type,
+        "default_tableau_forecast_type": previous_forecast_type(month_start),
         "target_month_abbr": MONTH_ABBR[forecast_month],
         "display": f"{month_start:%B %Y}",
     }
@@ -124,7 +130,7 @@ def set_consolidated_forecast_period(
         forecast_start=forecast_start,
     )
     target = check_tableau_forecast_type(
-        tableau_forecast_type or period["forecast_type"], period["fiscal_year"]
+        tableau_forecast_type or period["default_tableau_forecast_type"], period["fiscal_year"]
     )
     period["tableau_forecast_type"] = target
 
@@ -160,6 +166,19 @@ def set_consolidated_forecast_period(
             ):
                 calculation.set("formula", f'"{target}"')
             changed += 1
+
+    # Every mapped tab must show all twelve months of the fiscal year: a
+    # month left unticked in a GL Posting Date filter is selected again.
+    mapped = {_tab_key(route["tableau_worksheet"]) for route in routes_for()}
+    months_selected = {}
+    end_year = 2000 + int(period["fiscal_year"][2:])
+    for sheet in root.iter("worksheet"):
+        if _tab_key(sheet.get("name")) in mapped:
+            notes = select_all_fiscal_months(sheet, end_year)
+            if notes:
+                months_selected[sheet.get("name")] = notes
+                changed += 1
+    period["months_selected"] = months_selected
 
     if changed:
         tree.write(path, encoding="utf-8", xml_declaration=True)
@@ -349,10 +368,13 @@ def write_tableau_audit_workbook(
 
     wb = Workbook()
     wb.remove(wb.active)
-    used: set[str] = set()
+    used: set[str] = {AUDIT_INDEX_SHEET.casefold()}
+    index: list[tuple[str, str]] = []
 
     for tableau_name, rows in extracts.items():
-        ws = wb.create_sheet(_safe_sheet_title(tableau_name, used))
+        title = _safe_sheet_title(tableau_name, used)
+        index.append((tableau_name, title))
+        ws = wb.create_sheet(title)
 
         headers = []
         for row in rows:
@@ -367,6 +389,16 @@ def write_tableau_audit_workbook(
 
     if not wb.sheetnames:
         wb.create_sheet("No Data")
+
+    # Excel cuts tab names to 31 characters, so two long Tableau tabs that
+    # start alike (e.g. "CBL Direct Cost - INTERNET BANDWIDTH (ENGINEERING)
+    # Forecast" and "... (ALIV BUSINESS) Forecast") end up with near-identical
+    # titles. This index records which full Tableau tab went to which sheet,
+    # so the paste step never has to guess from a shortened name.
+    index_ws = wb.create_sheet(AUDIT_INDEX_SHEET)
+    index_ws.append(["Tableau Worksheet", "Audit Sheet"])
+    for tableau_name, title in index:
+        index_ws.append([tableau_name, title])
 
     wb.save(audit_path)
     wb.close()
@@ -495,7 +527,7 @@ def _populate_monthly_forecast_from_tableau(
 
     # Use the workbook Step 1 prepared and opened; never rewrite it here.
     period["tableau_forecast_type"] = check_tableau_forecast_type(
-        tableau_forecast_type or period["forecast_type"], period["fiscal_year"]
+        tableau_forecast_type or period["default_tableau_forecast_type"], period["fiscal_year"]
     )
     check_consolidated_forecast_period(tableau_workbook_path, period)
 
@@ -648,8 +680,9 @@ def validate_monthly_forecast(
         forecast_start=forecast_start,
     )
 
-    if tableau_forecast_type:
-        period["forecast_type"] = check_tableau_forecast_type(tableau_forecast_type, period["fiscal_year"])
+    period["forecast_type"] = check_tableau_forecast_type(
+        tableau_forecast_type or period["default_tableau_forecast_type"], period["fiscal_year"]
+    )
 
     validation_output_folder = get_forecast_validation_output_folder(
         fiscal_year=period["fiscal_year"],

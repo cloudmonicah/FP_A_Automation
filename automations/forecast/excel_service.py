@@ -1176,6 +1176,23 @@ def _s4_finalize(ws, structure, fiscal_year: str, last_detail_row: int) -> int:
     return total_row
 
 
+# Sheet in the Tableau audit workbook that lists, for every Tableau tab, the
+# (possibly shortened) audit sheet its rows were saved to.
+AUDIT_INDEX_SHEET = "_Tableau Tab Index"
+
+
+def _audit_index(wb) -> dict[str, str] | None:
+    """{normalized full Tableau tab name: audit sheet title}, or None for an
+    older audit workbook written before the index existed."""
+    if AUDIT_INDEX_SHEET not in wb.sheetnames:
+        return None
+    index = {}
+    for row in list(wb[AUDIT_INDEX_SHEET].iter_rows(values_only=True))[1:]:
+        if row and row[0] and len(row) > 1 and row[1]:
+            index[_s4norm(row[0])] = str(row[1])
+    return index
+
+
 def read_tableau_audit_sheet(
     audit_workbook_path: str | Path,
     tableau_worksheet_name: str,
@@ -1188,15 +1205,32 @@ def read_tableau_audit_sheet(
     )
 
     try:
+        index = _audit_index(wb)
+        wanted = _s4norm(tableau_worksheet_name)
+
         # ----------------------------------------------------
-        # 1. Exact match
+        # 0. The audit workbook's index names the exact sheet.
+        #    When it exists it is the only answer: never fall
+        #    back to guessing from shortened (31-char) titles,
+        #    which pasted ENGINEERING bandwidth rows into the
+        #    ALIV BUSINESS workbook.
         # ----------------------------------------------------
-        if tableau_worksheet_name in wb.sheetnames:
+        if index is not None:
+            title = index.get(wanted)
+            if not title or title not in wb.sheetnames:
+                raise RuntimeError(
+                    f'Audit sheet "{tableau_worksheet_name}" not found in the '
+                    f"Tableau extract. Extracted tabs: {sorted(index)}"
+                )
+            ws = wb[title]
+
+        # ----------------------------------------------------
+        # 1. Exact match (older audit workbooks)
+        # ----------------------------------------------------
+        elif tableau_worksheet_name in wb.sheetnames:
             ws = wb[tableau_worksheet_name]
 
         else:
-            wanted = _s4norm(tableau_worksheet_name)
-
             # ------------------------------------------------
             # 2. Normalized exact match
             # ------------------------------------------------
@@ -1222,6 +1256,24 @@ def read_tableau_audit_sheet(
 
                     if wanted.startswith(sheet_norm) or sheet_norm.startswith(wanted):
                         prefix_matches.append(sheet)
+
+                # A shortened title that was suffixed _2, _3... on save means
+                # another tab shared it, so the prefix match alone can't tell
+                # which tab is which. Stop rather than paste the wrong rows.
+                collided = len(prefix_matches) == 1 and any(
+                    re.fullmatch(
+                        re.escape(prefix_matches[0].title[: 31 - len(m.group(0))]) + r"_\d+",
+                        s.title,
+                    )
+                    for s in wb.worksheets
+                    if (m := re.search(r"_\d+$", s.title))
+                )
+                if collided:
+                    raise RuntimeError(
+                        f'Audit sheet "{tableau_worksheet_name}" can\'t be told apart from '
+                        f'another Tableau tab that starts the same way ("{prefix_matches[0].title}"). '
+                        "Run Step 2 again so the extract is saved with its tab index."
+                    )
 
                 if len(prefix_matches) == 1:
                     ws = prefix_matches[0]
