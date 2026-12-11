@@ -117,6 +117,10 @@ class ActualsValidationView(tb.Frame):
 
         self.revenue_status_var = tb.StringVar(value="NOT RUN")
 
+        self.below_the_line_status_var = tb.StringVar(value="NOT RUN")
+
+        self.sac_status_var = tb.StringVar(value="NOT RUN")
+
         self.validation_progress_var = tb.StringVar(
             value=("Set the validation period and select the " "financial statements.")
         )
@@ -127,6 +131,8 @@ class ActualsValidationView(tb.Frame):
         self.opex_tableau_path_var = tb.StringVar(value="")
         self.direct_cost_tableau_path_var = tb.StringVar(value="")
         self.revenue_tableau_path_var = tb.StringVar(value="")
+        self.below_the_line_tableau_path_var = tb.StringVar(value="")
+        self.sac_tableau_path_var = tb.StringVar(value="")
         self.active_category = None
 
         # User-selected Tableau settings
@@ -225,6 +231,18 @@ class ActualsValidationView(tb.Frame):
                     "Revenue Consolidated Tableau",
                     self.revenue_tableau_path_var,
                     lambda: self._browse_tableau_source(self.revenue_tableau_path_var),
+                ),
+                (
+                    "Below the Line Tableau",
+                    self.below_the_line_tableau_path_var,
+                    lambda: self._browse_tableau_source(
+                        self.below_the_line_tableau_path_var
+                    ),
+                ),
+                (
+                    "SAC Consolidated Tableau",
+                    self.sac_tableau_path_var,
+                    lambda: self._browse_tableau_source(self.sac_tableau_path_var),
                 ),
             ]
         )
@@ -360,6 +378,12 @@ class ActualsValidationView(tb.Frame):
                     "direct_cost_status_label",
                 ),
                 ("Revenue", self.revenue_status_var, "revenue_status_label"),
+                (
+                    "Below the Line",
+                    self.below_the_line_status_var,
+                    "below_the_line_status_label",
+                ),
+                ("SAC", self.sac_status_var, "sac_status_label"),
             ]
         ):
             tb.Label(run, text=name, font=("Segoe UI", 10, "bold")).grid(
@@ -368,7 +392,7 @@ class ActualsValidationView(tb.Frame):
             label = tb.Label(run, textvariable=variable, bootstyle="secondary")
             label.grid(row=row, column=1, sticky="e", padx=(12, 0), pady=6)
             setattr(self, attribute, label)
-        tb.Separator(run).grid(row=3, column=0, columnspan=2, sticky="ew", pady=8)
+        tb.Separator(run).grid(row=5, column=0, columnspan=2, sticky="ew", pady=8)
         self.validation_progress_label = tb.Label(
             run,
             textvariable=self.validation_progress_var,
@@ -376,16 +400,16 @@ class ActualsValidationView(tb.Frame):
             wraplength=330,
         )
         self.validation_progress_label.grid(
-            row=4, column=0, columnspan=2, sticky="ew", pady=4
+            row=6, column=0, columnspan=2, sticky="ew", pady=4
         )
         self.validation_progress_bar = tb.Progressbar(
             run, mode="indeterminate", bootstyle="primary-striped"
         )
         self.validation_progress_bar.grid(
-            row=5, column=0, columnspan=2, sticky="ew", pady=8
+            row=7, column=0, columnspan=2, sticky="ew", pady=8
         )
         tb.Label(run, text="Overall result", font=("Segoe UI", 10, "bold")).grid(
-            row=6, column=0, sticky="w", pady=6
+            row=8, column=0, sticky="w", pady=6
         )
         self.overall_validation_status_label = tb.Label(
             run,
@@ -393,7 +417,7 @@ class ActualsValidationView(tb.Frame):
             bootstyle="secondary",
             font=("Segoe UI", 10, "bold"),
         )
-        self.overall_validation_status_label.grid(row=6, column=1, sticky="e", pady=6)
+        self.overall_validation_status_label.grid(row=8, column=1, sticky="e", pady=6)
         actions = tb.Frame(self)
         actions.grid(row=3, column=0, sticky="ew", pady=(12, 0))
         self.run_validation_button = tb.Button(
@@ -403,13 +427,6 @@ class ActualsValidationView(tb.Frame):
             command=lambda: self._start_actuals_validation("OPEX"),
         )
         self.run_validation_button.pack(side="left", padx=(0, 8))
-        self.retest_failed_opex_button = tb.Button(
-            actions,
-            text="Retest failed OPEX",
-            bootstyle="primary-outline",
-            command=lambda: self._start_actuals_validation("OPEX", failed_only=True),
-        )
-        self.retest_failed_opex_button.pack(side="left", padx=(0, 8))
         self.run_direct_cost_button = tb.Button(
             actions,
             text="Run Direct Cost",
@@ -424,6 +441,20 @@ class ActualsValidationView(tb.Frame):
             command=lambda: self._start_actuals_validation("Revenue"),
         )
         self.run_revenue_button.pack(side="left", padx=(0, 8))
+        self.run_below_the_line_button = tb.Button(
+            actions,
+            text="Run Below the Line",
+            bootstyle="success",
+            command=lambda: self._start_actuals_validation("Below the Line"),
+        )
+        self.run_below_the_line_button.pack(side="left", padx=(0, 8))
+        self.run_sac_button = tb.Button(
+            actions,
+            text="Run SAC",
+            bootstyle="success-outline",
+            command=lambda: self._start_actuals_validation("SAC"),
+        )
+        self.run_sac_button.pack(side="left", padx=(0, 8))
         self.open_results_button = tb.Button(
             actions,
             text="Open Results Folder",
@@ -812,6 +843,8 @@ class ActualsValidationView(tb.Frame):
             "opex": self.opex_tableau_path_var.get().strip(),
             "direct_cost": self.direct_cost_tableau_path_var.get().strip(),
             "revenue": self.revenue_tableau_path_var.get().strip(),
+            "below_the_line": self.below_the_line_tableau_path_var.get().strip(),
+            "sac": self.sac_tableau_path_var.get().strip(),
         }
 
         # Save the user's Tableau settings for this validation run.
@@ -828,6 +861,8 @@ class ActualsValidationView(tb.Frame):
             "OPEX": "opex",
             "Direct Cost": "direct_cost",
             "Revenue": "revenue",
+            "Below the Line": "below_the_line",
+            "SAC": "sac",
         }[category]
         if (
             not Path(self.selected_tableau_sources[selected_key]).is_file()
@@ -836,7 +871,7 @@ class ActualsValidationView(tb.Frame):
         ):
             messagebox.showerror(
                 "Source files",
-                f"Select a valid {category} consolidated TWB file.",
+                f"Select a valid {category} TWB file.",
                 parent=self.winfo_toplevel(),
             )
             return
@@ -945,9 +980,10 @@ class ActualsValidationView(tb.Frame):
             self.opex_failed_only = failed_only
 
             self.run_validation_button.configure(state="disabled")
-            self.retest_failed_opex_button.configure(state="disabled")
             self.run_direct_cost_button.configure(state="disabled")
             self.run_revenue_button.configure(state="disabled")
+            self.run_below_the_line_button.configure(state="disabled")
+            self.run_sac_button.configure(state="disabled")
 
             self.open_results_button.configure(
                 state="disabled",
@@ -957,6 +993,8 @@ class ActualsValidationView(tb.Frame):
                 "OPEX": self.opex_status_var,
                 "Direct Cost": self.direct_cost_status_var,
                 "Revenue": self.revenue_status_var,
+                "Below the Line": self.below_the_line_status_var,
+                "SAC": self.sac_status_var,
             }[category].set("RUNNING")
 
             self.overall_validation_status_var.set("RUNNING")
@@ -1380,6 +1418,37 @@ class ActualsValidationView(tb.Frame):
                     tableau_settings=self.selected_tableau_settings,
                 )
                 result["overall_status"] = "REVIEW REQUIRED"
+            elif category == "Below the Line":
+                from automations.actuals.below_the_line_validation_service import (
+                    run_live_below_the_line_validation,
+                )
+
+                # One Tableau source; the report is written in its final layout.
+                result = run_live_below_the_line_validation(
+                    tableau_workbook_path=self.selected_tableau_sources["below_the_line"],
+                    aliv_fs_path=aliv_fs_path,
+                    cbl_fs_path=cbl_fs_path,
+                    output_paths=self.validation_output_paths,
+                    closed_period=closed_period,
+                    tableau_settings=self.selected_tableau_settings,
+                )
+                self.after(0, self._finish_actuals_validation, {category: result})
+                return
+            elif category == "SAC":
+                from automations.actuals.sac_validation_service import (
+                    run_live_sac_validation,
+                )
+
+                # ALIV only; the report is written in its final layout.
+                result = run_live_sac_validation(
+                    tableau_workbook_path=self.selected_tableau_sources["sac"],
+                    aliv_fs_path=aliv_fs_path,
+                    output_paths=self.validation_output_paths,
+                    closed_period=closed_period,
+                    tableau_settings=self.selected_tableau_settings,
+                )
+                self.after(0, self._finish_actuals_validation, {category: result})
+                return
             else:
                 raise ValueError(f"Unsupported validation category: {category}")
 
@@ -1451,6 +1520,16 @@ class ActualsValidationView(tb.Frame):
             status_var = self.revenue_status_var
             status_label = self.revenue_status_label
 
+        elif area == "Below the Line":
+
+            status_var = self.below_the_line_status_var
+            status_label = self.below_the_line_status_label
+
+        elif area == "SAC":
+
+            status_var = self.sac_status_var
+            status_label = self.sac_status_label
+
         if status_var is not None:
 
             status_var.set(status)
@@ -1517,7 +1596,8 @@ class ActualsValidationView(tb.Frame):
 
         self.run_direct_cost_button.configure(state="normal")
         self.run_revenue_button.configure(state="normal")
-        self.retest_failed_opex_button.configure(state="normal")
+        self.run_below_the_line_button.configure(state="normal")
+        self.run_sac_button.configure(state="normal")
 
         self.open_results_button.configure(
             state="normal",
@@ -1565,7 +1645,8 @@ class ActualsValidationView(tb.Frame):
 
         self.run_direct_cost_button.configure(state="normal")
         self.run_revenue_button.configure(state="normal")
-        self.retest_failed_opex_button.configure(state="normal")
+        self.run_below_the_line_button.configure(state="normal")
+        self.run_sac_button.configure(state="normal")
 
         self.overall_validation_status_var.set("ERROR")
 
