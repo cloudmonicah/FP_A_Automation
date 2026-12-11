@@ -403,6 +403,91 @@ def overall_status(compared) -> str:
     return "PASS"
 
 
+SUMMARY_SHEET = "Executive Summary"
+
+
+def write_executive_summary(workbook, *, title, run_line, scope_line, checks, exceptions):
+    """First sheet of a report: overall status, checks counted, exceptions listed.
+
+    ``checks``: [{"group", "check", "statuses": [...]}];
+    ``exceptions``: [{"sheet", "line", "check", "status", "note"}]."""
+    font = "Aptos"
+    ws = workbook.create_sheet(SUMMARY_SHEET, 0)
+    ws.sheet_view.showGridLines = False
+    all_statuses = [s for c in checks for s in c["statuses"]]
+    if any(s == "REVIEW REQUIRED" for s in all_statuses):
+        overall = "REVIEW REQUIRED"
+    elif any(s != "PASS" for s in all_statuses) or not all_statuses:
+        overall = "PENDING"
+    else:
+        overall = "PASS"
+    ws["A1"] = title
+    ws["A1"].font = Font(name=font, size=16, bold=True, color="FFFFFF")
+    for col in range(1, 7):
+        ws.cell(1, col).fill = PatternFill("solid", fgColor=NAVY)
+    ws["A2"] = run_line
+    ws["A2"].font = Font(name=font, size=10, color="404040")
+    ws["A3"] = scope_line
+    ws["A3"].font = Font(name=font, size=9, italic=True, color="595959")
+    ws["A5"] = f"OVERALL VALIDATION STATUS: {overall}"
+    ws["A5"].font = Font(name=font, size=13, bold=True, color=STATUS_COLORS.get(overall, "404040"))
+    if overall != "PASS":
+        ws["A5"].fill = PatternFill("solid", fgColor="FFF2CC")
+    row = 7
+    ws.cell(row, 1, "VALIDATION CHECKS")
+    headers = ["Area", "Check", "Passed", "Review Required", "Pending"]
+    for col, text in enumerate(headers, 1):
+        ws.cell(row + 1, col, text)
+    for r in (row, row + 1):
+        for col in range(1, 7):
+            ws.cell(r, col).fill = PatternFill("solid", fgColor=YTD_COLOR)
+            ws.cell(r, col).font = Font(name=font, size=10, bold=True, color="FFFFFF")
+    row += 2
+    for check in checks:
+        statuses = check["statuses"]
+        values = [
+            check["group"],
+            check["check"],
+            statuses.count("PASS"),
+            statuses.count("REVIEW REQUIRED"),
+            sum(s not in ("PASS", "REVIEW REQUIRED") for s in statuses),
+        ]
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row, col, value)
+            cell.font = Font(name=font, size=10)
+            cell.border = Border(bottom=BORDER)
+        row += 1
+    row += 1
+    ws.cell(row, 1, "EXCEPTIONS REQUIRING REVIEW")
+    for col, text in enumerate(["Sheet", "Statement Line", "Check", "Status", "Note"], 1):
+        ws.cell(row + 1, col, text)
+    for r in (row, row + 1):
+        for col in range(1, 7):
+            ws.cell(r, col).fill = PatternFill("solid", fgColor=MONTHLY_COLOR)
+            ws.cell(r, col).font = Font(name=font, size=10, bold=True, color="FFFFFF")
+    row += 2
+    items = exceptions or [
+        {"sheet": "", "line": "", "check": "", "status": "", "note": "No exceptions: every check passed."
+         if overall == "PASS" else "No variances outside tolerance; some checks are still pending."}
+    ]
+    for item in items:
+        values = [item["sheet"], item["line"], item["check"], item["status"], item["note"]]
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row, col, value)
+            cell.font = Font(
+                name=font,
+                size=10,
+                bold=col == 4,
+                color=STATUS_COLORS.get(value, "000000") if col == 4 else "000000",
+            )
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            cell.border = Border(bottom=BORDER)
+        row += 1
+    for letter, width in zip("ABCDEF", (26, 34, 22, 18, 60, 4)):
+        ws.column_dimensions[letter].width = width
+    return overall
+
+
 def write_report(path, compared, closed_period, forecast_type, forecast_start, run_at=None):
     """Write the Below the Line report (one sheet per company, $000)."""
     run_at = run_at or datetime.now()
@@ -531,6 +616,34 @@ def write_report(path, compared, closed_period, forecast_type, forecast_start, r
             ws.column_dimensions[letter].width = width
         ws.freeze_panes = "B7"
     path = Path(path)
+    checks, exceptions = [], []
+    for company in ("ALIV", "CBL"):
+        for basis, label in (("MONTH", "Monthly"), ("YTD", "Year to Date")):
+            lines = [i for i in compared[basis][company] if not i.get("total")]
+            checks.append({"group": company, "check": label, "statuses": [i["status"] for i in lines]})
+            for item in lines:
+                if item["status"] != "PASS":
+                    exceptions.append({
+                        "sheet": f"{company} Below the Line",
+                        "line": item["line"],
+                        "check": label,
+                        "status": item["status"],
+                        "note": item.get("note") or "",
+                    })
+    write_executive_summary(
+        workbook,
+        title="BELOW THE LINE — EXECUTIVE SUMMARY",
+        run_line=(
+            f"Closed period: {closed_period:%B %Y}  |  Forecast: {forecast_type} from {start}"
+            f"  |  Run: {run_at:%Y-%m-%d %H:%M}  |  By: {getpass.getuser()}"
+        ),
+        scope_line=(
+            "Financial statements vs Cable Bahamas Group_Below the Line.twb "
+            f"(\"{TABLEAU_TAB}\"). Amounts in $000; tolerance ±{TOLERANCE_000:g}."
+        ),
+        checks=checks,
+        exceptions=exceptions,
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
     return path
@@ -539,6 +652,42 @@ def write_report(path, compared, closed_period, forecast_type, forecast_start, r
 # ============================================================
 # LIVE RUN
 # ============================================================
+
+
+def _capture_note(exc) -> str:
+    """Report note for a failed capture: Tableau's own message when it says what went wrong."""
+    from shared.friendly_errors import explain
+
+    text = str(exc)
+    if isinstance(exc, RuntimeError) and "Tableau" in text:
+        return f"Tableau could not copy the tab ({text.rstrip('.')}). Run the validation again." if "Crosstab" in text else text
+    return explain(exc)
+
+
+def capture_with_reopen(*, capture, opener, closer, tab, workbook, wait_seconds, label):
+    """Copy the tab's crosstab; on failure retry, then close, reopen and try once more.
+
+    Tableau sometimes shows the Copy menu before Crosstab is ready (seen on
+    ALIV Corporate SAC, Monthly). The workbook stays open afterwards; the
+    caller closes it."""
+    try:
+        return capture(worksheet_name=tab, tableau_workbook_path=str(workbook))
+    except RuntimeError as first_error:
+        print(f"{label}: capture failed ({first_error}); retrying.", flush=True)
+    time.sleep(max(wait_seconds, 5) if wait_seconds else 0)
+    try:
+        return capture(worksheet_name=tab, tableau_workbook_path=str(workbook))
+    except RuntimeError as second_error:
+        print(f"{label}: capture failed again ({second_error}); reopening the workbook.", flush=True)
+    try:
+        closer(tableau_workbook_path=str(workbook))
+    except Exception as close_exc:
+        print(f"{label}: close warning: {close_exc}", flush=True)
+    time.sleep(max(wait_seconds, 5) if wait_seconds else 0)
+    opener(tableau_workbook_path=str(workbook))
+    if wait_seconds:
+        time.sleep(wait_seconds * 2)
+    return capture(worksheet_name=tab, tableau_workbook_path=str(workbook))
 
 
 def run_live_below_the_line_validation(
@@ -613,12 +762,15 @@ def run_live_below_the_line_validation(
             opened = True
             if wait_seconds:
                 time.sleep(wait_seconds)
-            try:
-                text = capture(worksheet_name=tab, tableau_workbook_path=str(temporary))
-            except RuntimeError as first_error:
-                print(f"Below the Line {basis}: capture failed ({first_error}); retrying once.", flush=True)
-                time.sleep(max(wait_seconds, 5))
-                text = capture(worksheet_name=tab, tableau_workbook_path=str(temporary))
+            text = capture_with_reopen(
+                capture=capture,
+                opener=opener,
+                closer=closer,
+                tab=tab,
+                workbook=temporary,
+                wait_seconds=wait_seconds,
+                label=f"Below the Line {basis}",
+            )
             (raw / f"{sequence:03d}_Below_the_Line_{basis}.txt").write_text(text, encoding="utf-8")
             rows = parse_capture(text, basis, closed_period)
             append_crosstab(
@@ -636,7 +788,7 @@ def run_live_below_the_line_validation(
             for company in ("ALIV", "CBL"):
                 print(f"Below the Line {basis} {company}: {captured[basis].get(company)}", flush=True)
         except Exception as exc:
-            notes.append(f"{basis}: {explain(exc)}")
+            notes.append(f"{basis}: {_capture_note(exc)}")
             print(f"Below the Line {basis}: capture failed: {exc}", flush=True)
         finally:
             if opened:

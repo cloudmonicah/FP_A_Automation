@@ -24,6 +24,7 @@ def merge_saved_results(
     forecast_type,
     categories_run,
     results,
+    workbooks_run=None,
 ) -> list[dict]:
     """Keep the latest results of every category for the month's report.
 
@@ -51,11 +52,20 @@ def merge_saved_results(
         return value.isoformat() if isinstance(value, (date, datetime)) else value
 
     for category in categories_run:
-        saved[category] = [
+        new_rows = [
             {key: plain(value) for key, value in item.items()}
             for item in results
             if item.get("category", "") == category
         ]
+        if workbooks_run:
+            # One workbook was run: replace only its rows in the category.
+            kept = [
+                row for row in saved.get(category, [])
+                if Path(str(row.get("forecast_workbook") or "")).name not in set(workbooks_run)
+            ]
+            saved[category] = kept + new_rows
+        else:
+            saved[category] = new_rows
 
     Path(output_folder).mkdir(parents=True, exist_ok=True)
     staged = store_path.with_name(f"~staging_{store_path.name}")

@@ -235,7 +235,7 @@ def revenue_forecast_settings(closed_period, tableau_settings=None):
 
 
 def prepare_revenue_copy(source, destination, tabs, closed_period, basis,
-                         tableau_settings=None):
+                         tableau_settings=None, require_date_filter=True):
     """Set the period filters and write the workbook to ``destination``.
 
     ``destination`` may be the source itself: the Revenue flow edits the
@@ -274,7 +274,7 @@ def prepare_revenue_copy(source, destination, tabs, closed_period, basis,
                 for level in ("my", "tmn")
             )
         ]
-        if not date_filters:
+        if not date_filters and require_date_filter:
             raise ValueError(
                 f"No mapped posting-date filter on Revenue worksheet: {tab}"
             )

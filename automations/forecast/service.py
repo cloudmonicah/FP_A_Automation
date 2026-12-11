@@ -510,6 +510,7 @@ def _populate_monthly_forecast_from_tableau(
     forecast_start: date | None = None,
     categories: list[str] | None = None,
     tableau_forecast_type: str | None = None,
+    workbooks: list[str] | None = None,
 ) -> dict:
     """
     Step 2 for one category (OPEX, Direct Cost, Revenue, Other) or all.
@@ -531,7 +532,7 @@ def _populate_monthly_forecast_from_tableau(
     )
     check_consolidated_forecast_period(tableau_workbook_path, period)
 
-    routes = routes_for(categories)
+    routes = (routes_for(categories, workbooks) if workbooks else routes_for(categories))
     worksheet_names = [route["tableau_worksheet"] for route in routes]
 
     # Tabs missing from (or hidden in) the saved workbook are reported now,
@@ -545,6 +546,9 @@ def _populate_monthly_forecast_from_tableau(
     # Forecast Validation folder, never the Forecast Output Folder (that one
     # is published to the departments and holds only their workbooks).
     tag = "All" if not categories else "_".join(c.replace(" ", "") for c in categories)
+    if workbooks:
+        # One workbook: its own extract file, so the category's stays as it was.
+        tag += "_" + "_".join(re.sub(r"[^A-Za-z0-9]+", "", Path(w).stem)[:40] for w in workbooks)
     validation_folder = get_forecast_validation_output_folder(
         fiscal_year=period["fiscal_year"],
         forecast_month=period["forecast_month"],
@@ -664,6 +668,7 @@ def validate_monthly_forecast(
     tolerance: float = 1000.00,
     categories: list[str] | None = None,
     tableau_forecast_type: str | None = None,
+    workbooks: list[str] | None = None,
 ) -> dict:
     """Step 3 for one category (OPEX, Direct Cost, Revenue, Other) or all.
 
@@ -692,7 +697,7 @@ def validate_monthly_forecast(
     )
 
     result = run_grouped_individual_validation(
-        routes=routes_for(categories),
+        routes=(routes_for(categories, workbooks) if workbooks else routes_for(categories)),
         forecast_folder=forecast_folder,
         target_month_abbr=period["target_month_abbr"],
         forecast_month=forecast_month,
@@ -716,6 +721,9 @@ def validate_monthly_forecast(
         forecast_type=period["forecast_type"],
         categories_run=list(categories or FORECAST_CATEGORIES),
         results=result["results"],
+        workbooks_run=[
+            _resolve_target_filename(w, period["target_month_abbr"]) for w in workbooks
+        ] if workbooks else None,
     )
 
     report_path = write_forecast_validation_report(
@@ -750,12 +758,15 @@ def populate_monthly_forecast_from_tableau(
     forecast_start: date | None = None,
     categories: list[str] | None = None,
     tableau_forecast_type: str | None = None,
+    workbooks: list[str] | None = None,
 ) -> dict:
     """Step 2, with a run log saved in the month's Forecast Validation\\Logs folder."""
     import logging
     from datetime import datetime
 
     tag = "All" if not categories else ", ".join(categories)
+    if workbooks:
+        tag += " - " + ", ".join(Path(w).stem.rsplit("_", 1)[0] for w in workbooks)
     handler = None
     try:
         log_folder = get_forecast_validation_output_folder(
@@ -787,6 +798,7 @@ def populate_monthly_forecast_from_tableau(
             forecast_start=forecast_start,
             categories=categories,
             tableau_forecast_type=tableau_forecast_type,
+            workbooks=workbooks,
         )
         logging.getLogger("step2").info(
             "%s: %s sheets updated, %s not updated",

@@ -243,8 +243,13 @@ class ForecastRefreshView(tb.Frame):
         )
         self.prepare_button.pack(fill="x", ipady=2)
 
-        grid = tb.Frame(panel)
-        grid.pack(fill="x", pady=(10, 0))
+        tabs = tb.Notebook(panel)
+        tabs.pack(fill="x", pady=(10, 0))
+        grid = tb.Frame(tabs, padding=(0, 8, 0, 0))
+        tabs.add(grid, text="By category")
+        single = tb.Frame(tabs, padding=(0, 10, 0, 4))
+        tabs.add(single, text="One workbook")
+        self._build_single_workbook_tab(single)
         grid.columnconfigure(0, weight=0)
         for col in range(1, len(FORECAST_CATEGORIES) + 1):
             grid.columnconfigure(col, weight=1, uniform="categories")
@@ -287,8 +292,75 @@ class ForecastRefreshView(tb.Frame):
         )
         self.step3_results = {}
         for category in FORECAST_CATEGORIES:
-            self.publish_status_vars[category].set("After Step 3 passes")
+            self.publish_status_vars[category].set("Not run")
         self._refresh_publish_state()
+
+    def _build_single_workbook_tab(self, frame) -> None:
+        """Steps 2-4 for one Excel workbook at a time."""
+        from automations.forecast.mapping import forecast_workbooks
+
+        self._single_run = None
+        self.single_category_var = tb.StringVar(value=FORECAST_CATEGORIES[0])
+        self.single_workbook_var = tb.StringVar()
+        self.single_status_var = tb.StringVar(value="Pick a workbook, then run a step.")
+        self._single_names = {}
+
+        pick = tb.Frame(frame)
+        pick.pack(fill="x")
+        tb.Label(pick, text="Category").pack(side="left")
+        category_combo = tb.Combobox(
+            pick, textvariable=self.single_category_var, values=list(FORECAST_CATEGORIES),
+            state="readonly", width=12,
+        )
+        category_combo.pack(side="left", padx=(6, 14))
+        tb.Label(pick, text="Workbook").pack(side="left")
+        self.single_workbook_combo = tb.Combobox(
+            pick, textvariable=self.single_workbook_var, state="readonly", width=60
+        )
+        self.single_workbook_combo.pack(side="left", padx=(6, 0), fill="x", expand=True)
+
+        def fill_workbooks(_event=None):
+            names = forecast_workbooks(self.single_category_var.get())
+            # Show names without the month ("FY27 OPEX Legal"); keep the mapping name.
+            self._single_names = {n.rsplit("_", 1)[0]: n for n in names}
+            self.single_workbook_combo.configure(values=list(self._single_names))
+            self.single_workbook_var.set(next(iter(self._single_names), ""))
+
+        self.single_category_var.trace_add("write", lambda *_: fill_workbooks())
+        fill_workbooks()
+
+        buttons = tb.Frame(frame)
+        buttons.pack(fill="x", pady=(10, 0))
+        self.single_buttons = []
+        for text, style, command in (
+            ("2.  Update from Tableau", "info-outline", self._start_population),
+            ("3.  Validate", "primary-outline", self._start_validation),
+            ("4.  Publish", "success-outline", self._start_publish),
+        ):
+            button = tb.Button(
+                buttons, text=text, bootstyle=style,
+                command=lambda c=command: self._run_single(c),
+            )
+            button.pack(side="left", fill="x", expand=True, padx=(0, 6))
+            self.single_buttons.append(button)
+        tb.Label(
+            frame, textvariable=self.single_status_var, bootstyle="secondary",
+            font=("Segoe UI", 9), wraplength=650, justify="left",
+        ).pack(anchor="w", pady=(6, 0))
+
+    def _selected_single_workbook(self) -> str | None:
+        return self._single_names.get(self.single_workbook_var.get())
+
+    def _run_single(self, command) -> None:
+        workbook = self._selected_single_workbook()
+        if not workbook:
+            messagebox.showerror("One workbook", "Pick a workbook first.", parent=self.winfo_toplevel())
+            return
+        command(self.single_category_var.get(), workbook=workbook)
+
+    def _step_status(self, statuses: dict, category: str):
+        """The status line to update: the one-workbook tab's while it is running."""
+        return self.single_status_var if self._single_run else statuses[category]
 
     def _step_row(self, grid, *, row, title, button_text, style, command):
         """One step: a button and a status line per category."""
@@ -676,30 +748,18 @@ class ForecastRefreshView(tb.Frame):
     def _set_validate_state(self, state: str) -> None:
         for button in self.validate_buttons.values():
             button.configure(state=state)
-        # Publish follows the other steps, but only where Step 3 passed.
+        for button in getattr(self, "single_buttons", []):
+            button.configure(state=state)
+        # Publish is run by hand and does not depend on Step 3.
         if state == "normal":
             self._refresh_publish_state()
         else:
             for button in getattr(self, "publish_buttons", {}).values():
                 button.configure(state="disabled")
 
-    def _category_passed(self, category: str) -> bool:
-        """Step 3 ran for this category in this session, with no fail or action."""
-        result = getattr(self, "step3_results", {}).get(category)
-        if not result:
-            return False
-        statuses = [
-            item.get("status")
-            for item in result.get("results", [])
-            if item.get("category", category) == category
-        ]
-        return "PASS" in statuses and not any(
-            s in ("FAIL", "ACTION REQUIRED") for s in statuses
-        )
-
     def _refresh_publish_state(self) -> None:
         for category, button in getattr(self, "publish_buttons", {}).items():
-            button.configure(state="normal" if self._category_passed(category) else "disabled")
+            button.configure(state="normal")
 
     def _set_populate_state(self, state: str) -> None:
         for button in self.populate_buttons.values():
@@ -897,17 +957,22 @@ class ForecastRefreshView(tb.Frame):
     # STEP 2 - CONSOLIDATED TABLEAU -> EXCEL
     # =========================================================
 
-    def _start_population(self, category: str) -> None:
+    def _start_population(self, category: str, workbook: str | None = None) -> None:
         if not self._validate_inputs():
             return
 
         period = self._checked_period()
         if period is None:
             return
+        workbooks = [workbook] if workbook else None
+        what = (
+            f"{workbook.rsplit('_', 1)[0]} ({len(routes_for([category], workbooks))} sheets)"
+            if workbook else f"the {category} workbooks ({len(routes_for([category]))} sheets)"
+        )
         confirmed = messagebox.askyesno(
             "Update Workbooks from Tableau",
             (
-                f"Update the {category} workbooks ({len(routes_for([category]))} sheets)?\n\n"
+                f"Update {what}?\n\n"
                 "The app copies what the Tableau workbook from Step 1 shows "
                 "(it is opened again if it was closed). Nothing in it is changed.\n\n"
                 f"Tableau: Forecast Start {period['forecast_start']:%m/%d/%Y}, "
@@ -923,12 +988,14 @@ class ForecastRefreshView(tb.Frame):
         inputs = {
             "period": period,
             "category": category,
+            "workbooks": workbooks,
             "output_folder": self.output_folder_var.get().strip(),
             "tableau_workbook": self.tableau_workbook_var.get().strip(),
         }
 
+        self._single_run = workbook
         self._set_busy(True)
-        self.category_status_vars[category].set("Running...")
+        self._step_status(self.category_status_vars, category).set("Step 2 running...")
         self.status_var.set(f"Updating {category} from Tableau")
         self.status_description_var.set(
             "Copying each mapped Tableau tab and pasting it into its "
@@ -954,6 +1021,7 @@ class ForecastRefreshView(tb.Frame):
                 forecast_start=period["forecast_start"],
                 categories=[inputs["category"]],
                 tableau_forecast_type=period["tableau_forecast_type"],
+                workbooks=inputs.get("workbooks"),
             )
             self.after(0, lambda r=result, c=inputs["category"]: self._population_complete(c, r))
         except Exception as exc:
@@ -961,16 +1029,19 @@ class ForecastRefreshView(tb.Frame):
             self.after(0, lambda e=exc, c=inputs["category"]: self._population_failed(c, e))
 
     def _population_failed(self, category: str, error: Exception) -> None:
-        self.category_status_vars[category].set("Stopped - see message")
+        self._step_status(self.category_status_vars, category).set("Step 2 stopped - see message")
+        self._single_run = None
         self._process_failed(error)
 
     def _population_complete(self, category: str, result: dict) -> None:
         get_attention(self)
         failed = result["failed"]
-        self.category_status_vars[category].set(
-            f"{result['routes_passed']} updated"
+        self._step_status(self.category_status_vars, category).set(
+            ("Step 2: " if self._single_run else "")
+            + f"{result['routes_passed']} updated"
             + (f", {result['routes_failed']} not" if failed else "")
         )
+        self._single_run = None
         self._show_tiles(2, category, result)
         self.progress_var.set(75)
 
@@ -989,7 +1060,7 @@ class ForecastRefreshView(tb.Frame):
     # STEP 3 - INDIVIDUAL TABLEAU VALIDATION
     # =========================================================
 
-    def _start_validation(self, category: str) -> None:
+    def _start_validation(self, category: str, workbook: str | None = None) -> None:
         folder = Path(self.output_folder_var.get().strip())
 
         if not self.output_folder_var.get().strip() or not folder.is_dir():
@@ -1006,8 +1077,9 @@ class ForecastRefreshView(tb.Frame):
         confirmed = messagebox.askyesno(
             "Validate Final Forecast",
             (
-                f"Validate the {category} sheets for {period['display']}?\n\n"
-                f"Forecast Start: {period['forecast_start']:%m/%d/%Y}\n"
+                (f"Validate {workbook.rsplit('_', 1)[0]} for {period['display']}?\n\n" if workbook
+                 else f"Validate the {category} sheets for {period['display']}?\n\n")
+                + f"Forecast Start: {period['forecast_start']:%m/%d/%Y}\n"
                 f"Forecast Type: {period['tableau_forecast_type']} (same as the consolidated "
                 "workbook)\n\n"
                 "Each individual Tableau workbook is set to this period and saved, then "
@@ -1025,11 +1097,13 @@ class ForecastRefreshView(tb.Frame):
         inputs = {
             "period": period,
             "category": category,
+            "workbooks": [workbook] if workbook else None,
             "output_folder": self.output_folder_var.get().strip(),
         }
 
+        self._single_run = workbook
         self._set_busy(True)
-        self.validation_status_vars[category].set("Running...")
+        self._step_status(self.validation_status_vars, category).set("Step 3 running...")
         self.status_var.set(f"Validating {category}")
         self.status_description_var.set(
             "Comparing final Excel Grand Totals to individual Tableau workbooks."
@@ -1055,6 +1129,7 @@ class ForecastRefreshView(tb.Frame):
                 tolerance=1000.00,
                 categories=[category],
                 tableau_forecast_type=period["tableau_forecast_type"],
+                workbooks=inputs.get("workbooks"),
             )
             self.after(0, lambda r=result, c=category: self._validation_complete(c, r))
         except Exception as exc:
@@ -1062,23 +1137,24 @@ class ForecastRefreshView(tb.Frame):
             self.after(0, lambda e=exc, c=category: self._validation_failed(c, e))
 
     def _validation_failed(self, category: str, error: Exception) -> None:
-        self.validation_status_vars[category].set("Stopped - see message")
+        self._step_status(self.validation_status_vars, category).set("Step 3 stopped - see message")
+        self._single_run = None
         self._process_failed(error)
 
     def _validation_complete(self, category: str, result: dict) -> None:
         get_attention(self)
-        self.step3_results[category] = result
-        self.publish_status_vars[category].set(
-            "Ready to publish" if self._category_passed(category) else "Step 3 did not pass"
-        )
+        if not self._single_run:
+            self.step3_results[category] = result
         passed = int(result.get("passed", 0))
         failed = int(result.get("failed", 0))
         action = int(result.get("action_required", 0))
-        self.validation_status_vars[category].set(
-            f"{passed} pass"
+        self._step_status(self.validation_status_vars, category).set(
+            ("Step 3: " if self._single_run else "")
+            + f"{passed} pass"
             + (f", {failed} fail" if failed else "")
             + (f", {action} action" if action else "")
         )
+        self._single_run = None
 
         self._show_tiles(3, category, result)
         self.progress_var.set(100)
@@ -1099,49 +1175,47 @@ class ForecastRefreshView(tb.Frame):
         )
 
     # =========================================================
-    # STEP 4 - PUBLISH TO TABLEAU SERVER
+    # STEP 4 - PUBLISH THE EXCEL WORKBOOKS TO ONEDRIVE
+    # (Tableau workbooks are published from the Update Workbook Filters page.)
     # =========================================================
 
-    def _start_publish(self, category: str) -> None:
-        from automations.forecast.publish_service import publishable_workbooks
+    def _start_publish(self, category: str, workbook: str | None = None) -> None:
+        from automations.forecast.onedrive_publish import excel_publish_plan
 
-        if not self._category_passed(category):
-            messagebox.showinfo(
-                f"Publish - {category}",
-                f"Run Step 3 for {category} first. Publishing is available once every "
-                "checked sheet passes.",
-                parent=self.winfo_toplevel(),
-            )
-            return
         period = self._checked_period()
         if period is None:
             return
-        plan = publishable_workbooks(category, self.step3_results[category])
-        if not plan["publish"]:
-            messagebox.showinfo(
+        output_folder = self.output_folder_var.get().strip()
+        if not output_folder or not Path(output_folder).is_dir():
+            messagebox.showerror(
                 f"Publish - {category}",
-                "No workbook in this category passed Step 3.",
+                "Choose the Forecast Output Folder that holds this month's Excel workbooks.",
                 parent=self.winfo_toplevel(),
             )
             return
-        listing = "\n".join(f"  - {path.name}" for path in plan["publish"])
-        skipped = "\n".join(f"  - {name}: {reason}" for name, reason in plan["skipped"])
+        # Run by hand: every Excel workbook of the category, whatever Step 3 showed.
+        plan = excel_publish_plan(category, month_abbr=period["target_month_abbr"])
+        if workbook:
+            from automations.forecast.onedrive_publish import _MONTH_SUFFIX
+
+            plan["copy"] = [_MONTH_SUFFIX.sub(f"_{period['target_month_abbr']} Forecast.xlsx", workbook)]
+        if not plan["copy"]:
+            messagebox.showinfo(
+                f"Publish - {category}",
+                "This category has no Excel workbooks to publish.",
+                parent=self.winfo_toplevel(),
+            )
+            return
+        listing = "\n".join(f"  - {name}" for name in plan["copy"])
         if not messagebox.askyesno(
             f"Publish - {category}",
-            f"Publish {len(plan['publish'])} {category} workbook(s) to Tableau Server?\n\n"
-            f"Forecast Start: {period['forecast_start']:%m/%d/%Y}\n"
-            f"Forecast Type: {period['tableau_forecast_type']}\n\n"
-            "Each workbook is set to this period and saved, then published over the "
-            "workbook already on the server (same project and name).\n\n"
-            f"{listing}"
-            + (f"\n\nNot published:\n{skipped}" if skipped else ""),
+            f"Copy {len(plan['copy'])} {'' if workbook else category + ' '}Excel workbook(s) from the Forecast Output "
+            "Folder to their OneDrive department folders?\n\n"
+            "A file with the same name already there is replaced. Earlier months of the same "
+            "workbook (e.g. _Nov when publishing _Dec) are moved to that folder's Archive folder.\n\n"
+            f"{listing}",
             parent=self.winfo_toplevel(),
         ):
-            return
-        credentials = self._ask_server_credentials()
-        if credentials is None:
-            return
-        if not confirm_close_tableau(self):
             return
         validation_folder = get_forecast_validation_output_folder(
             fiscal_year=period["fiscal_year"],
@@ -1151,103 +1225,58 @@ class ForecastRefreshView(tb.Frame):
         )
         inputs = {
             "category": category,
-            "step3_result": self.step3_results[category],
-            "forecast_start": period["forecast_start"],
-            "forecast_type": period["tableau_forecast_type"],
+            "month_abbr": period["target_month_abbr"],
+            "output_folder": output_folder,
+            "fiscal_year": period["fiscal_year"],
             "log_folder": validation_folder / "Publish Logs",
-            **credentials,
+            "names": plan["copy"] if workbook else None,
         }
+        self._single_run = workbook
         self._set_busy(True)
-        self.publish_status_vars[category].set("Publishing...")
+        self._step_status(self.publish_status_vars, category).set("Step 4 copying...")
         self.status_var.set(f"Publishing {category}")
-        self.status_description_var.set(
-            "Setting the period in each workbook and publishing it to Tableau Server."
-        )
+        self.status_description_var.set("Copying the Excel workbooks to the OneDrive folders.")
         threading.Thread(target=self._run_publish, args=(inputs,), daemon=True).start()
 
-    def _ask_server_credentials(self) -> dict | None:
-        """Tableau Server user name and password for this run only (never saved)."""
-        import getpass
-
-        dialog = tb.Toplevel(self.winfo_toplevel())
-        dialog.title("Sign in to Tableau Server")
-        dialog.transient(self.winfo_toplevel())
-        dialog.resizable(False, False)
-        frame = tb.Frame(dialog, padding=16)
-        frame.pack(fill="both", expand=True)
-        tb.Label(
-            frame,
-            text="Your Tableau Server sign-in. It is used for this publish only and is not saved.",
-            wraplength=320,
-            justify="left",
-        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
-        username = tb.StringVar(value=getpass.getuser())
-        password = tb.StringVar()
-        tb.Label(frame, text="User name").grid(row=1, column=0, sticky="w", pady=4)
-        user_entry = tb.Entry(frame, textvariable=username, width=30)
-        user_entry.grid(row=1, column=1, pady=4)
-        tb.Label(frame, text="Password").grid(row=2, column=0, sticky="w", pady=4)
-        password_entry = tb.Entry(frame, textvariable=password, show="*", width=30)
-        password_entry.grid(row=2, column=1, pady=4)
-        answer = {}
-
-        def ok(_event=None):
-            if username.get().strip() and password.get():
-                answer["username"] = username.get().strip()
-                answer["password"] = password.get()
-                dialog.destroy()
-
-        buttons = tb.Frame(frame)
-        buttons.grid(row=3, column=0, columnspan=2, sticky="e", pady=(12, 0))
-        tb.Button(buttons, text="Sign in and publish", bootstyle="success", command=ok).pack(
-            side="left", padx=(0, 6)
-        )
-        tb.Button(buttons, text="Cancel", bootstyle="secondary-outline", command=dialog.destroy).pack(
-            side="left"
-        )
-        dialog.bind("<Return>", ok)
-        dialog.bind("<Escape>", lambda _e: dialog.destroy())
-        password_entry.focus_set()
-        dialog.grab_set()
-        self.wait_window(dialog)
-        return answer or None
-
     def _run_publish(self, inputs: dict) -> None:
-        from automations.forecast.publish_service import publish_category
+        from automations.forecast.onedrive_publish import copy_category_to_onedrive
 
         category = inputs["category"]
         try:
-            result = publish_category(**inputs)
+            result = copy_category_to_onedrive(**inputs)
             self.after(0, lambda r=result, c=category: self._publish_complete(c, r))
         except Exception as exc:
             log.exception("Error in %s", type(self).__name__)
             self.after(0, lambda e=exc, c=category: self._publish_failed(c, e))
 
     def _publish_failed(self, category: str, error: Exception) -> None:
-        self.publish_status_vars[category].set("Stopped - see message")
+        self._step_status(self.publish_status_vars, category).set("Step 4 stopped - see message")
+        self._single_run = None
         self._process_failed(error)
 
     def _publish_complete(self, category: str, result: dict) -> None:
-        get_attention(self, success=not result["failed"])
+        failed = result["failed"]
+        get_attention(self, success=not failed)
         self.prepare_button.configure(state="normal")
         self._set_populate_state("normal")
         self._set_validate_state("normal")
-        self.publish_status_vars[category].set(
-            f"{result['published']} published"
-            + (f", {result['failed']} failed" if result["failed"] else "")
-            + (f", {result['skipped']} skipped" if result["skipped"] else "")
+        self._step_status(self.publish_status_vars, category).set(
+            ("Step 4: " if self._single_run else "")
+            + f"{result['copied']} copied" + (f", {failed} failed" if failed else "")
         )
-        self.status_var.set(f"{category} published" if not result["failed"] else "Publish needs attention")
+        self._single_run = None
+        self.status_var.set(f"{category} published" if not failed else "Publish needs attention")
         self.status_description_var.set(result.get("log_file") or "")
         lines = [
             f"{item['status'].title()}: {item['workbook']}"
             + (f"\n    {item['note']}" if item.get("note") else "")
             for item in result["results"]
         ]
-        (messagebox.showwarning if result["failed"] else messagebox.showinfo)(
+        (messagebox.showwarning if failed else messagebox.showinfo)(
             f"Publish - {category}",
-            f"{result['published']} workbook(s) published, {result['failed']} failed, "
-            f"{result['skipped']} not published.\n\n" + "\n".join(lines[:25]),
+            f"OneDrive: {result['copied']} copied, {failed} failed, {result['skipped']} not copied.\n\n"
+            + (f"{result['folder_problem']}\n\n" if result.get("folder_problem") else "")
+            + "\n".join(lines[:25]),
             parent=self.winfo_toplevel(),
         )
 

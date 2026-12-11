@@ -825,12 +825,31 @@ _individual_selections.apply(FORECAST_ROUTES)
 FORECAST_CATEGORIES = ("OPEX", "Direct Cost", "Revenue", "Other")
 
 
-def routes_for(categories=None) -> list[dict]:
-    """Routes in the given categories (all routes when None or empty)."""
-    if not categories:
-        return list(FORECAST_ROUTES)
-    wanted = set(categories)
-    unknown = wanted.difference(FORECAST_CATEGORIES)
-    if unknown:
-        raise ValueError(f"Unknown forecast category: {', '.join(sorted(unknown))}")
-    return [route for route in FORECAST_ROUTES if route["category"] in wanted]
+def routes_for(categories=None, workbooks=None) -> list[dict]:
+    """Routes in the given categories (all routes when None or empty).
+
+    ``workbooks`` (mapping names such as "FY27 OPEX Legal_Aug Forecast.xlsx")
+    narrows them to those Excel workbooks."""
+    routes = list(FORECAST_ROUTES)
+    if categories:
+        wanted = set(categories)
+        unknown = wanted.difference(FORECAST_CATEGORIES)
+        if unknown:
+            raise ValueError(f"Unknown forecast category: {', '.join(sorted(unknown))}")
+        routes = [route for route in routes if route["category"] in wanted]
+    if workbooks:
+        names = set(workbooks)
+        unknown = names.difference(route["workbook"] for route in FORECAST_ROUTES)
+        if unknown:
+            raise ValueError(f"Unknown forecast workbook: {', '.join(sorted(unknown))}")
+        routes = [route for route in routes if route["workbook"] in names]
+    return routes
+
+
+def forecast_workbooks(category: str) -> list[str]:
+    """The category's Excel workbooks (mapping names), in mapping order."""
+    names: list[str] = []
+    for route in routes_for([category]):
+        if route["workbook"] not in names:
+            names.append(route["workbook"])
+    return names

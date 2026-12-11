@@ -16,6 +16,7 @@ from config import (
 from ui.forecast_refresh_view import ForecastRefreshView
 from ui.actuals_validation_view import ActualsValidationView
 from ui.budget_setup_view import BudgetSetupView
+from ui.workbook_update_view import WorkbookUpdateView
 from shared.logging_setup import log_file
 
 log = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ class FinanceAutomationApp:
             ("forecast", "Monthly Forecast"),
             ("actuals", "Actuals Validation"),
             ("budget", "Initial Budget Setup"),
+            ("workbook_update", "Update Workbook Filters"),
         ]
 
         for key, label in pages:
@@ -136,6 +138,7 @@ class FinanceAutomationApp:
             "forecast": ForecastRefreshView,
             "actuals": ActualsValidationView,
             "budget": BudgetSetupView,
+            "workbook_update": WorkbookUpdateView,
         }
 
         view_class = views[page]

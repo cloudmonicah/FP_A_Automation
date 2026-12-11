@@ -37,8 +37,11 @@ def _key(value) -> str:
 # ============================================================
 
 
-def publishable_workbooks(category: str, step3_result: dict) -> dict:
+def publishable_workbooks(category: str, step3_result: dict | None = None) -> dict:
     """Split a category's workbooks by their Step 3 results.
+
+    With no Step 3 result (Publish is run by hand), every workbook of the
+    category is published.
 
     Returns {"publish": [Path], "skipped": [(workbook name, reason)]}. A
     workbook is published only if at least one of its sheets passed and none
@@ -53,6 +56,8 @@ def publishable_workbooks(category: str, step3_result: dict) -> dict:
         folder = route.get("individual_tableau_folder")
         if name and folder:
             folders.setdefault(_key(name), Path(folder) / name)
+    if step3_result is None:
+        return {"publish": list(folders.values()), "skipped": []}
     by_workbook: dict[str, list[str]] = {}
     for item in step3_result.get("results", []):
         if item.get("category", category) != category:
@@ -137,10 +142,15 @@ def set_workbook_period(path, forecast_start: date, forecast_type: str) -> dict:
 
 def server_details(path) -> dict:
     """Server address, site and workbook ID recorded in a published .twb."""
+    from shared.friendly_errors import PlainLanguageError
+
     root = ET.parse(path).getroot()
     location = root.find("./repository-location")
     if location is None or not location.get("id"):
-        raise ValueError(f"{Path(path).name} has never been published (no server ID in the file).")
+        raise PlainLanguageError(
+            f"{Path(path).name} has no Tableau Server ID in the file (it was not "
+            "published from this copy), so the server workbook to replace is not known."
+        )
     connection = next(
         (c for c in root.iter("connection") if c.get("class") == "sqlproxy" and c.get("server")),
         None,
@@ -154,6 +164,235 @@ def server_details(path) -> dict:
             f":{port}" if port and port != default else ""
         )
     return {"content_url": location.get("id"), "site": location.get("site") or "", "server": server}
+
+
+def read_workbook_period(path) -> dict:
+    """The Forecast Start and monthly Forecast Type(s) a saved .twb holds now."""
+    path = Path(path)
+    root = ET.parse(path).getroot()
+    starts = set()
+    for column in root.iter("column"):
+        if "param-domain-type" not in column.attrib:
+            continue
+        if not any(_key(column.get(f)) == "forecaststart" for f in ("caption", "name")):
+            continue
+        match = re.search(r"(\d{4}-\d{2}-\d{2})", column.get("value") or "")
+        if match:
+            starts.add(datetime.strptime(match[1], "%Y-%m-%d").date())
+    types = set()
+    for item in root.iter("filter"):
+        if not item.get("column", "").endswith("[none:Forecast Type:nk]"):
+            continue
+        for member in item.iter("groupfilter"):
+            value = member.get("member", "").strip('"')
+            if member.get("function") == "member" and MONTHLY_FORECAST.fullmatch(value):
+                types.add(value)
+    return {
+        "forecast_start": sorted(starts),
+        "forecast_types": sorted(types),
+    }
+
+
+def update_one_workbook(
+    path,
+    *,
+    forecast_start: date,
+    forecast_type: str,
+    publish: bool = False,
+    username: str | None = None,
+    password: str | None = None,
+    log_folder=None,
+    publisher_factory=None,
+) -> dict:
+    """Set Forecast Start / Forecast Type in one .twb, save it, and publish it if asked.
+
+    When publishing, Tableau Server sign-in happens first: if it fails, the
+    file is not changed."""
+    path = Path(path)
+    if not path.is_file() or path.suffix.lower() != ".twb":
+        raise ValueError(f"{path.name or path} is not a Tableau .twb file.")
+    forecast_type = str(forecast_type or "").strip()
+    if not MONTHLY_FORECAST.fullmatch(forecast_type):
+        raise ValueError(
+            f'Forecast Type "{forecast_type}" should look like FY27 Forecast_102026.'
+        )
+    publisher = None
+    details = None
+    if publish:
+        details = server_details(path)
+        factory = publisher_factory or TableauServerPublisher
+        publisher = factory(details["server"], username, password, details["site"])
+    try:
+        before = read_workbook_period(path)
+        period = set_workbook_period(path, forecast_start, forecast_type)
+        result = {
+            "workbook": path.name,
+            "path": str(path),
+            "before": before,
+            "saved": True,
+            "published": False,
+            **period,
+        }
+        notes = []
+        if not period["forecast_type_filters"]:
+            notes.append(
+                "No monthly Forecast Type filter was found, so only Forecast Start was changed."
+            )
+        if publisher is not None:
+            published = publisher.publish(path, details["content_url"])
+            result.update(
+                published=True,
+                project=published.get("project"),
+                server_name=published.get("name"),
+                url=published.get("webpage_url", ""),
+            )
+            notes.append(f"Published to {published.get('project')} as {published.get('name')}.")
+        result["notes"] = notes
+    finally:
+        if publisher is not None:
+            publisher.close()
+    if log_folder:
+        log_folder = Path(log_folder)
+        log_folder.mkdir(parents=True, exist_ok=True)
+        log_file = log_folder / f"Workbook Update {path.stem} {datetime.now():%Y%m%d_%H%M%S}.log"
+        log_file.write_text(
+            "\n".join(
+                [
+                    f"Workbook: {path}",
+                    f"Before: Forecast Start {', '.join(f'{d:%m/%d/%Y}' for d in before['forecast_start']) or 'none'}"
+                    f" | Forecast Type {', '.join(before['forecast_types']) or 'none'}",
+                    f"After:  Forecast Start {forecast_start:%m/%d/%Y} | Forecast Type {forecast_type}",
+                    f"Parameters set: {period['parameters']}  Forecast Type filters set: {period['forecast_type_filters']}",
+                    f"Published: {'yes' if result['published'] else 'no'}",
+                ]
+                + result["notes"]
+            ),
+            encoding="utf-8",
+        )
+        result["log_file"] = str(log_file)
+    return result
+
+
+# Update Workbook Filters page: one category per workbook folder under workbooks_root.
+WORKBOOK_FOLDERS = ("OPEX", "Direct Cost", "Revenue", "SAC", "Below the Line")
+
+
+def category_workbooks(categories, root=None) -> dict:
+    """{category: [Path]} of every .twb directly in that category's folder.
+
+    Subfolders (Archive, Dashboards, ...) and Tableau's ~ recovery files are left out."""
+    from shared import settings
+
+    root = Path(root) if root else Path(settings.get_path("workbooks_root") or r"E:\Workbooks")
+    found: dict = {}
+    for category in categories:
+        folder = root / category
+        paths = [p for p in folder.glob("*.twb") if p.is_file() and not p.name.startswith("~")] if folder.is_dir() else []
+        found[category] = sorted(paths, key=lambda p: p.name.lower())
+    return found
+
+
+def update_many_workbooks(
+    paths,
+    *,
+    forecast_start: date,
+    forecast_type: str,
+    publish: bool = False,
+    username: str | None = None,
+    password: str | None = None,
+    log_folder=None,
+    publisher_factory=None,
+    progress=None,
+) -> dict:
+    """Set Forecast Start / Forecast Type in each workbook, save it, and publish it if asked.
+
+    One by one; a problem with one workbook does not stop the others. When
+    publishing, sign-in happens once per server before any file is changed;
+    a workbook with no server ID in its file is left unchanged."""
+    from shared.friendly_errors import explain
+
+    paths = [Path(p) for p in paths]
+    forecast_type = str(forecast_type or "").strip()
+    if not MONTHLY_FORECAST.fullmatch(forecast_type):
+        raise ValueError(f'Forecast Type "{forecast_type}" should look like FY27 Forecast_102026.')
+    results = []
+    publishers: dict = {}
+    plan = []
+    for path in paths:
+        record = {"workbook": path.name, "path": str(path), "status": "FAILED", "note": ""}
+        results.append(record)
+        if not path.is_file():
+            record["note"] = f"{path} was not found."
+            continue
+        details = None
+        if publish:
+            try:
+                details = server_details(path)
+            except Exception as exc:
+                record["note"] = explain(exc) + " Not changed."
+                continue
+        plan.append((path, record, details))
+    if publish:
+        factory = publisher_factory or TableauServerPublisher
+        for path, record, details in plan:
+            key = (details["server"], details["site"])
+            if key in publishers:
+                continue
+            try:
+                publishers[key] = factory(details["server"], username, password, details["site"])
+            except Exception as exc:
+                publishers[key] = exc
+    try:
+        for index, (path, record, details) in enumerate(plan, 1):
+            if progress:
+                progress(index, len(plan), path.name)
+            publisher = None
+            if publish:
+                publisher = publishers[(details["server"], details["site"])]
+                if isinstance(publisher, Exception):
+                    record["note"] = f"Tableau Server sign-in failed: {explain(publisher)} Not changed."
+                    continue
+            try:
+                record["before"] = read_workbook_period(path)
+                period = set_workbook_period(path, forecast_start, forecast_type)
+                record.update(status="SAVED", note="Saved.")
+                if not period["forecast_type_filters"]:
+                    record["note"] = "Saved; no monthly Forecast Type filter, so only Forecast Start changed."
+                if publisher is not None:
+                    published = publisher.publish(path, details["content_url"])
+                    record.update(
+                        status="PUBLISHED",
+                        note=f"Saved and published to {published.get('project')} as {published.get('name')}.",
+                        url=published.get("webpage_url", ""),
+                    )
+            except Exception as exc:
+                saved = record["status"] == "SAVED"
+                record["status"] = "FAILED"
+                record["note"] = ("Saved, but publishing failed: " if saved else "") + explain(exc)
+    finally:
+        for publisher in publishers.values():
+            if not isinstance(publisher, Exception):
+                publisher.close()
+    counts = {s: sum(r["status"] == s for r in results) for s in ("PUBLISHED", "SAVED", "FAILED")}
+    log_file = None
+    if log_folder:
+        log_folder = Path(log_folder)
+        log_folder.mkdir(parents=True, exist_ok=True)
+        log_file = log_folder / f"Workbook Update {len(results)} workbooks {datetime.now():%Y%m%d_%H%M%S}.log"
+        log_file.write_text(
+            "\n".join(
+                [
+                    f"Forecast Start: {forecast_start:%m/%d/%Y}  Forecast Type: {forecast_type}",
+                    f"Publish: {'yes' if publish else 'no'}",
+                    f"Published {counts['PUBLISHED']}, saved only {counts['SAVED']}, failed {counts['FAILED']}",
+                    "",
+                ]
+                + [f"{r['status']:<10} {r['workbook']}  {r['note']}" for r in results]
+            ),
+            encoding="utf-8",
+        )
+    return {"results": results, **{k.lower(): v for k, v in counts.items()},
+            "log_file": str(log_file) if log_file else None}
 
 
 # ============================================================
@@ -206,7 +445,7 @@ class TableauServerPublisher:
 def publish_category(
     *,
     category: str,
-    step3_result: dict,
+    step3_result: dict | None = None,
     forecast_start: date,
     forecast_type: str,
     username: str,
@@ -214,7 +453,9 @@ def publish_category(
     log_folder=None,
     publisher_factory=None,
 ) -> dict:
-    """Set the period in, save and publish every workbook of ``category`` that passed Step 3."""
+    """Set the period in, save and publish the workbooks of ``category``.
+
+    Every workbook when ``step3_result`` is None; otherwise those that passed Step 3."""
     plan = publishable_workbooks(category, step3_result)
     results = [
         {"workbook": name, "status": "SKIPPED", "note": reason} for name, reason in plan["skipped"]

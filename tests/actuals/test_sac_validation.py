@@ -35,7 +35,7 @@ CORPORATE_ROWS = [
     ("AMORTIZATION COSTS", "500202", "32,447"),
 ]
 # ALIV SAC_Finance holds the inventory provision and other charges; the Consumer
-# workbook does not. 500105 (commissions) is in none of the individual workbooks yet.
+# workbook does not. 500105 (commissions) comes from the Top Up / Handset Commission workbook.
 FINANCE_CODES = {"500303", "500302"}
 COMMISSIONS = {"500105"}
 
@@ -66,7 +66,33 @@ def group_capture():
 
 
 def consumer_capture(skip=()):
-    return _tsv([HEADER] + _block("CONSUMER", CONSUMER_ROWS, set(skip) | FINANCE_CODES))
+    return _tsv([HEADER] + _block("CONSUMER", CONSUMER_ROWS, set(skip) | FINANCE_CODES | COMMISSIONS))
+
+
+def commission_capture(include=True, ytd=False):
+    """Direct Costs Details tab: months as columns, both companies, Top Up codes too.
+
+    Only October has postings in the window; earlier months are blank."""
+    months = ["July 2026", "August 2026", "September 2026"] if ytd else ["September 2026"]
+    months.append("October 2026")
+    head = ["Company", "GL Account Mapping", "GL Sub Segment code", "GL Sub Account Description"]
+    row1, row2 = list(head), [""] * len(head)
+    for month in months + ["Grand Total"]:
+        row1 += [month, ""]
+        row2 += ["Actual YTD", "Budget YTD"]
+
+    def line(company, mapping, code, value):
+        cells = [company, mapping, code, "DESCRIPTION"]
+        for month in months:
+            cells += [value if month == "October 2026" else "", "1"]
+        return cells + [value, "2"]
+
+    rows = [row1, row2]
+    if include:
+        rows.append(line("ALIV", "DEVICE COMMISSIONS", "500105", "68,094"))
+    rows.append(line("" if include else "ALIV", "TOP UP & PLAN COMMISSION", "560101", "264,935"))
+    rows.append(line("CBL", "DEVICE COMMISSIONS", "500105", "999"))
+    return _tsv(rows)
 
 
 def finance_capture():
@@ -107,7 +133,7 @@ def _patch(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "automations.actuals.revenue_validation_service.prepare_revenue_copy",
-        lambda source, destination, tabs, closed_period, basis, tableau_settings=None: {"Basis": basis},
+        lambda source, destination, tabs, closed_period, basis, tableau_settings=None, **kw: {"Basis": basis},
     )
     monkeypatch.setattr(sac, "add_sub_code_rows", lambda path, tab: None)
     monkeypatch.setattr(
@@ -129,6 +155,8 @@ def _run(tmp_path, consumer_skip=()):
         name = opened[-1] if opened else ""
         if "Consumer" in name:
             return consumer_capture(consumer_skip)
+        if "Handset Commission" in name:
+            return commission_capture("500105" not in consumer_skip, ytd="_YTD" in name)
         if "Corporate" in name:
             return corporate_capture()
         if "SAC_Finance" in name:
@@ -152,7 +180,7 @@ def test_live_run_three_lines_pass(tmp_path, monkeypatch):
         (tmp_path / name).write_text("<workbook/>", encoding="utf-8")
     _patch(monkeypatch, tmp_path)
     result, opened = _run(tmp_path)
-    assert len(opened) == 8
+    assert len(opened) == 10
     month = result["companies"]["MONTH"]
     assert [month[l]["fs"] for l in sac.SAC_LINES] == [750, 447, 304]
     assert [month[l]["consolidated"] for l in sac.SAC_LINES] == [750, 447, 304]
@@ -171,7 +199,7 @@ def test_missing_commissions_shows_on_sac_line(tmp_path, monkeypatch):
     _patch(monkeypatch, tmp_path)
     result, _ = _run(tmp_path, COMMISSIONS)
     month = result["companies"]["MONTH"]
-    # 500105 Handset staff commissions 68,094 is missing from the individual workbooks.
+    # 500105 Handset staff commissions 68,094 is missing from the commission workbook.
     assert month["SAC"]["individual"] == 682
     assert month["SAC"]["v2"] == -68
     assert month["SAC"]["status"] == "REVIEW REQUIRED"
@@ -202,3 +230,59 @@ def test_handset_revenues_use_consumer_and_corporate_only(tmp_path, monkeypatch)
     month = result["companies"]["MONTH"]
     assert month["Less: Handset revenues"]["individual"] == 447
     assert month["Net SAC"]["individual"] == 304
+
+
+def test_commission_workbook_gives_only_aliv_500105_for_the_closed_month():
+    rows = sac.parse_month_columns(commission_capture(), "MONTH", OCT)
+    assert sac.code_totals(rows, company="ALIV", only=("500105",)) == {"500105": 68094.0}
+
+
+def test_commission_workbook_ytd_needs_july_to_closed_month():
+    import pytest
+
+    with pytest.raises(ValueError, match="Expected 4 month"):
+        sac.parse_month_columns(commission_capture(), "YTD", OCT)
+    rows = sac.parse_month_columns(commission_capture(ytd=True), "YTD", OCT)
+    assert sac.code_totals(rows, company="ALIV", only=("500105",)) == {"500105": 68094.0}
+
+
+def test_executive_summary_lists_pending_monthly_lines(tmp_path, monkeypatch):
+    for name in (sac.CONSOLIDATED_WORKBOOK,) + sac.INDIVIDUAL_WORKBOOKS:
+        (tmp_path / name).write_text("<workbook/>", encoding="utf-8")
+    _patch(monkeypatch, tmp_path)
+    # Corporate SAC cannot be captured for the month (Tableau Crosstab menu missing).
+    opened = []
+
+    def capture(worksheet_name, tableau_workbook_path):
+        name = opened[-1]
+        if "Corporate" in name and "_MONTH_" in name:
+            raise RuntimeError('Tableau "Crosstab" menu could not be found.')
+        if "Consumer" in name:
+            return consumer_capture()
+        if "Handset Commission" in name:
+            return commission_capture(ytd="_YTD" in name)
+        if "Corporate" in name:
+            return corporate_capture()
+        if "SAC_Finance" in name:
+            return finance_capture()
+        return group_capture()
+
+    result = sac.run_live_sac_validation(
+        tableau_workbook_path=tmp_path / sac.CONSOLIDATED_WORKBOOK,
+        aliv_fs_path=tmp_path / "aliv.xlsx",
+        output_paths={"sac": tmp_path / "out", "tableau_raw_copies": tmp_path / "raw", "logs": tmp_path / "logs"},
+        closed_period=OCT,
+        capture=capture,
+        opener=lambda tableau_workbook_path: opened.append(tableau_workbook_path),
+        closer=lambda tableau_workbook_path: None,
+        wait_seconds=0,
+    )
+    report = load_workbook(result["final_report"])
+    assert report.sheetnames == ["Executive Summary", "ALIV SAC"]
+    summary = report["Executive Summary"]
+    assert summary["A5"].value == "OVERALL VALIDATION STATUS: PENDING"
+    rows = [[c for c in r] for r in summary.iter_rows(values_only=True)]
+    assert ["ALIV SAC", "Monthly", 0, 0, 3] == list(next(r for r in rows if r[1] == "Monthly")[:5])
+    assert ["ALIV SAC", "Year to Date", 3, 0, 0] == list(next(r for r in rows if r[1] == "Year to Date")[:5])
+    pending = [r for r in rows if r[0] == "ALIV SAC" and r[3] == "PENDING"]
+    assert [r[1] for r in pending] == ["SAC", "Less: Handset revenues", "Net SAC"]

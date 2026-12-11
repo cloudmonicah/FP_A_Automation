@@ -5,7 +5,9 @@ ALIV P & L_ sheet ($000).
 Consolidated Tableau: Cable Bahamas Group_SAC.twb, tab "SAC YEAR TO DATE SUMMARY".
 Individual Tableau: the same tab in ALIV Consumer SAC.twb (every GL FS Revenue
 by Type except CORPORATE), ALIV Corporate SAC.twb (CORPORATE) and
-ALIV SAC_Finance.twb (inventory provision, other charges), added up.
+ALIV SAC_Finance.twb (inventory provision, other charges) and 500105 from the
+Direct Costs Details tab of Cable Bahamas Group Direct Costs_Top Up Plan and
+Handset Commission.twb, added up.
 The individual workbooks are taken from the folder of the consolidated one.
 
 Each tab is captured twice from a temporary copy, with the Revenue run's period
@@ -30,6 +32,9 @@ from openpyxl.utils import get_column_letter
 from automations.actuals.below_the_line_validation_service import (
     AMOUNT_FORMAT,
     add_sub_code_rows,
+    write_executive_summary,
+    _capture_note,
+    capture_with_reopen,
     BAND_FILL,
     BORDER,
     MONTHLY_COLOR,
@@ -47,11 +52,20 @@ TAB = "SAC YEAR TO DATE SUMMARY"
 CONSOLIDATED_WORKBOOK = "Cable Bahamas Group_SAC.twb"
 # Individual = these workbooks added together (same folder as the consolidated one).
 # ALIV SAC_Finance holds 500303 Inventory SAC provision and 500302 Other charges.
+# 500105 Handset staff commissions consumer is in none of the SAC workbooks; it
+# comes from the Direct Costs Details tab of this workbook (same folder).
+COMMISSION_WORKBOOK = "Cable Bahamas Group Direct Costs_Top Up Plan and Handset Commission.twb"
+COMMISSION_TAB = "Direct Costs Details"
 INDIVIDUAL_WORKBOOKS = (
     "ALIV Consumer SAC.twb",
     "ALIV Corporate SAC.twb",
     "ALIV SAC_Finance.twb",
+    COMMISSION_WORKBOOK,
 )
+# Tab per workbook (default TAB) and, where a workbook also holds other costs,
+# the only sub codes taken from it.
+WORKBOOK_TABS = {COMMISSION_WORKBOOK: COMMISSION_TAB}
+WORKBOOK_CODES = {COMMISSION_WORKBOOK: ("500105",)}
 # Which individual workbooks feed each line (Net SAC = SAC − Handset revenues).
 INDIVIDUAL_SOURCES = {
     "SAC": INDIVIDUAL_WORKBOOKS,
@@ -87,8 +101,11 @@ SAC_LINES = (SAC_LINE, HANDSET_LINE, NET_LINE)
 SUB_CODE = "GL Sub Segment code"
 
 
-def code_totals(rows) -> dict:
-    """{sub code: Actual ($)} from a parsed capture; Total rows skipped."""
+def code_totals(rows, company=None, only=None) -> dict:
+    """{sub code: Actual ($)} from a parsed capture; Total rows skipped.
+
+    ``company`` keeps only that Company's rows (when the tab shows Company);
+    ``only`` keeps only those sub codes."""
     totals: dict = {}
     if not rows:
         return totals
@@ -96,12 +113,65 @@ def code_totals(rows) -> dict:
     for row in rows:
         if any(canonical(row.get(d)) in ("TOTAL", "GRAND TOTAL") for d in dims):
             continue
+        if company and "Company" in row and canonical(row.get("Company")) != canonical(company):
+            continue
+        if only is not None and str(row.get(SUB_CODE) or "").strip() not in only:
+            continue
         code = str(row.get(SUB_CODE) or "").strip()
         value = _number(row.get("_actual"))
         if not code or value is None:
             continue
         totals[code] = totals.get(code, 0.0) + value
     return totals
+
+
+def parse_month_columns(text, basis, closed_period):
+    """Rows of a tab that shows each month as columns ("October 2026 Actual YTD").
+
+    ``_actual`` is the sum of the Actual columns for the closed month (MONTH)
+    or July..closed month (YTD); other months and Grand Total are ignored."""
+    import re
+
+    from automations.actuals.direct_cost_validation_service import (
+        _parse_direct_cost_crosstab_text,
+    )
+
+    rows = _parse_direct_cost_crosstab_text(text)
+    if not rows:
+        raise ValueError("Capture is empty.")
+    fiscal_start = date(closed_period.year - (closed_period.month < 7), 7, 1)
+    lower = fiscal_start if basis == "YTD" else date(closed_period.year, closed_period.month, 1)
+    wanted = []
+    for header in rows[0]:
+        match = re.match(r"^([A-Z]+ \d{4}) ACTUAL", canonical(header))
+        if not match:
+            continue
+        month = datetime.strptime(match[1].title(), "%B %Y").date()
+        if lower <= month <= closed_period:
+            wanted.append(header)
+    expected = 1 if basis == "MONTH" else (
+        (closed_period.year - lower.year) * 12 + closed_period.month - lower.month + 1
+    )
+    if len(wanted) != expected:
+        raise ValueError(
+            f"Expected {expected} month column(s) up to {closed_period:%B %Y}; found {len(wanted)}."
+        )
+    dims = [h for h in rows[0] if h == "Company" or h.startswith("GL ")]
+    last = {h: "" for h in dims}
+    for row in rows:
+        for h in dims:
+            value = str(row.get(h) or "").strip()
+            if value:
+                if value != last[h]:
+                    for lower_dim in dims[dims.index(h) + 1 :]:
+                        last[lower_dim] = ""
+                last[h] = value
+            else:
+                row[h] = last[h]
+        parts = [_number(row.get(h)) for h in wanted]
+        parts = [v for v in parts if v is not None]
+        row["_actual"] = sum(parts) if parts else ""
+    return rows
 
 
 def line_values(codes) -> dict | None:
@@ -177,7 +247,8 @@ def write_report(path, compared, closed_period, forecast_type, forecast_start, r
     ws["A3"] = (
         "All amounts in $000. Consolidated = Cable Bahamas Group_SAC.twb; Individual = "
         "ALIV Consumer SAC.twb + ALIV Corporate SAC.twb + ALIV SAC_Finance.twb (tab \"SAC YEAR TO DATE SUMMARY\"). "
-        "Each line adds its GL sub codes (SAC: 500xxx from Consumer + Corporate + SAC_Finance; "
+        "Each line adds its GL sub codes (SAC: 500xxx from Consumer + Corporate + SAC_Finance, "
+        "plus 500105 from Direct Costs_Top Up Plan and Handset Commission; "
         "Handset revenues: 470xxx from Consumer + Corporate, shown positive; "
         "Net SAC = SAC − Handset revenues). V1 = Consolidated − Financial Statement. V2 = Individual − Consolidated. V1, V2 and "
         "Status are live Excel formulas. PASS when both variances are within the tolerance in O4."
@@ -258,6 +329,31 @@ def write_report(path, compared, closed_period, forecast_type, forecast_start, r
     for letter in ("H", "O"):
         ws.column_dimensions[letter].width = 34
     ws.freeze_panes = "B7"
+    checks, exceptions = [], []
+    for basis, label in (("MONTH", "Monthly"), ("YTD", "Year to Date")):
+        items = [compared[basis][line] for line in SAC_LINES]
+        checks.append({"group": "ALIV SAC", "check": label, "statuses": [i["status"] for i in items]})
+        for item in items:
+            if item["status"] != "PASS":
+                exceptions.append({
+                    "sheet": "ALIV SAC",
+                    "line": item["line"],
+                    "check": label,
+                    "status": item["status"],
+                    "note": item.get("note") or "",
+                })
+    write_executive_summary(
+        workbook,
+        title="ALIV SAC — EXECUTIVE SUMMARY",
+        run_line=ws["A2"].value,
+        scope_line=(
+            "ALIV statement vs Cable Bahamas Group_SAC.twb (Consolidated) vs the individual "
+            "workbooks. SAC, Less: Handset revenues and Net SAC are built from GL sub codes. "
+            f"Amounts in $000; tolerance ±{TOLERANCE_000:g}."
+        ),
+        checks=checks,
+        exceptions=exceptions,
+    )
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)
@@ -336,11 +432,18 @@ def run_live_sac_validation(
                     raise PlainLanguageError(
                         f"{source.name} was not found next to {consolidated.name}."
                     )
-                tab = resolve_worksheet(source, TAB)
+                months_as_columns = source.name in WORKBOOK_TABS
+                tab = resolve_worksheet(source, WORKBOOK_TABS.get(source.name, TAB))
                 temporary = temp_twb_path(source, f"SAC_{basis}")
                 shutil.copy2(source, temporary)
                 filters = prepare_revenue_copy(
-                    temporary, temporary, [tab], closed_period, basis, tableau_settings
+                    temporary,
+                    temporary,
+                    [tab],
+                    closed_period,
+                    basis,
+                    tableau_settings,
+                    require_date_filter=not months_as_columns,
                 )
                 add_sub_code_rows(temporary, tab)
                 filters_used.append({"Basis": basis, "Workbook": source.name, **filters})
@@ -349,14 +452,21 @@ def run_live_sac_validation(
                 opened = True
                 if wait_seconds:
                     time.sleep(wait_seconds)
-                try:
-                    text = capture(worksheet_name=tab, tableau_workbook_path=str(temporary))
-                except RuntimeError as first_error:
-                    print(f"SAC {basis}: {source.name} capture failed ({first_error}); retrying once.", flush=True)
-                    time.sleep(max(wait_seconds, 5))
-                    text = capture(worksheet_name=tab, tableau_workbook_path=str(temporary))
+                text = capture_with_reopen(
+                    capture=capture,
+                    opener=opener,
+                    closer=closer,
+                    tab=tab,
+                    workbook=temporary,
+                    wait_seconds=wait_seconds,
+                    label=f"SAC {basis}: {source.name}",
+                )
                 (raw / f"{sequence:03d}_SAC_{basis}_{source.stem}.txt").write_text(text, encoding="utf-8")
-                rows = parse_capture(text, basis, closed_period)
+                rows = (
+                    parse_month_columns(text, basis, closed_period)
+                    if months_as_columns
+                    else parse_capture(text, basis, closed_period)
+                )
                 append_crosstab(
                     audit,
                     [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
@@ -368,8 +478,9 @@ def run_live_sac_validation(
                     sequence=sequence,
                     filters=filters,
                 )
-                codes = code_totals(rows)
-                if not codes:
+                only = WORKBOOK_CODES.get(source.name)
+                codes = code_totals(rows, company="ALIV" if only else None, only=only)
+                if not codes and not only:
                     raise ValueError(f"{source.name} capture shows no GL Sub Segment codes.")
                 values[basis][source.name] = codes
                 extra = unmapped_codes(codes)
@@ -380,7 +491,7 @@ def run_live_sac_validation(
                 print(f"SAC {basis}: {source.name} = {line_values(codes)}", flush=True)
             except Exception as exc:
                 values[basis][source.name] = None
-                notes[basis].append(f"{source.name}: {explain(exc)}")
+                notes[basis].append(f"{source.name}: {_capture_note(exc)}")
                 print(f"SAC {basis}: {source.name} failed: {exc}", flush=True)
             finally:
                 if opened:

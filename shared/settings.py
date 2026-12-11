@@ -34,6 +34,9 @@ DEFAULTS: dict[str, Any] = {
     # Optional separate roots; blank = the shared folder above.
     "validation_output_root": "",
     "forecast_validation_output_root": "",
+    # Step 4: the synced "FY27 Forecast Workbooks" folder (department folders
+    # inside). Blank = find the "Add shortcut to My files" copy in OneDrive.
+    "forecast_workbooks_folder": "",
     # Default folders on the Initial Budget Setup page.
     "budget_source_folder": r"E:\Sources\Budgets",
     "budget_output_folder": r"E:\Sources\Forecast",

@@ -215,7 +215,8 @@ def test_live_run_writes_report(tmp_path, monkeypatch):
     assert seen == ["MONTH", "YTD"]
     assert result["overall_status"] == "PASS", result["companies"]
     report = load_workbook(result["final_report"])
-    assert report.sheetnames == ["ALIV Below the Line", "CBL Below the Line"]
+    assert report.sheetnames == ["Executive Summary", "ALIV Below the Line", "CBL Below the Line"]
+    assert report["Executive Summary"]["A5"].value == "OVERALL VALIDATION STATUS: PASS"
     sheet = report["CBL Below the Line"]
     assert sheet["A7"].value == "Depreciation"
     assert sheet["B7"].value == 3524 and sheet["C7"].value == 3524
@@ -281,3 +282,25 @@ def test_sub_code_added_to_summary_rows(tmp_path):
     assert f"([{ds}].[none:GL FS Type:nk] / [{ds}].[none:GL Sub Segment code:nk])" in text
     assert text.count("name=\"[none:GL Sub Segment code:nk]\"") == 1
     assert text.count("name=\"[GL Sub Segment code]\"") == 1
+
+
+def test_capture_reopens_the_workbook_after_two_failures():
+    calls = []
+
+    def capture(worksheet_name, tableau_workbook_path):
+        calls.append("capture")
+        if calls.count("capture") < 3:
+            raise RuntimeError('Tableau "Crosstab" menu could not be found.')
+        return "captured"
+
+    text = btl.capture_with_reopen(
+        capture=capture,
+        opener=lambda tableau_workbook_path: calls.append("open"),
+        closer=lambda tableau_workbook_path: calls.append("close"),
+        tab="Tab",
+        workbook="x.twb",
+        wait_seconds=0,
+        label="test",
+    )
+    assert text == "captured"
+    assert calls == ["capture", "capture", "close", "open", "capture"]
