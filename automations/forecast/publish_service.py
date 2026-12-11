@@ -107,6 +107,7 @@ def set_workbook_period(path, forecast_start: date, forecast_type: str) -> dict:
         if members is not None and not any(m.get("value") == start_value for m in members):
             ET.SubElement(members, "member", value=start_value)
     type_filters = 0
+    narrowed = 0
     for item in root.iter("filter"):
         if not item.get("column", "").endswith("[none:Forecast Type:nk]"):
             continue
@@ -117,7 +118,12 @@ def set_workbook_period(path, forecast_start: date, forecast_type: str) -> dict:
             and MONTHLY_FORECAST.fullmatch(member.get("member", "").strip('"'))
         ]
         if len(monthly) > 1:
-            raise ValueError(f"{path.name}: a Forecast Type filter selects more than one monthly forecast.")
+            # Several monthly forecasts ticked (e.g. 082026..112026): keep only the
+            # chosen one. "Non Forecast" and other non-monthly values stay ticked.
+            parents = {child: parent for parent in item.iter() for child in parent}
+            for extra in monthly[1:]:
+                parents[extra].remove(extra)
+            narrowed += 1
         if monthly:
             monthly[0].set("member", f'"{forecast_type}"')
             type_filters += 1
@@ -137,7 +143,47 @@ def set_workbook_period(path, forecast_start: date, forecast_type: str) -> dict:
         "forecast_type": forecast_type,
         "parameters": len(parameters),
         "forecast_type_filters": type_filters,
+        "forecast_type_filters_narrowed": narrowed,
     }
+
+
+DEFAULT_SERVER = "http://10.160.39.21"
+
+
+def server_address(path) -> str:
+    """The Tableau Server the workbook's published data source is on."""
+    root = ET.parse(path).getroot()
+    connection = next(
+        (c for c in root.iter("connection") if c.get("class") == "sqlproxy" and c.get("server")),
+        None,
+    )
+    if connection is None:
+        return DEFAULT_SERVER
+    scheme = "https" if connection.get("channel") == "https" else "http"
+    port = connection.get("port")
+    default = "443" if scheme == "https" else "80"
+    return f"{scheme}://{connection.get('server')}" + (f":{port}" if port and port != default else "")
+
+
+def link_to_server_workbook(path, content_url: str, site: str = "") -> None:
+    """Record the server workbook's ID in the .twb, as Tableau Desktop does after
+    publishing, so the next publish replaces it without asking."""
+    path = Path(path)
+    tree = ET.parse(path)
+    root = tree.getroot()
+    location = root.find("./repository-location")
+    if location is None:
+        location = ET.Element("repository-location")
+        manifest = root.find("./document-format-change-manifest")
+        root.insert(list(root).index(manifest) + 1 if manifest is not None else 0, location)
+    location.set("id", content_url)
+    location.set("path", f"/t/{site}/workbooks" if site else "/workbooks")
+    location.set("revision", location.get("revision") or "1.0")
+    if site:
+        location.set("site", site)
+    temporary = path.with_name(f"{path.stem}.linking.tmp")
+    tree.write(temporary, encoding="utf-8", xml_declaration=True)
+    os.replace(temporary, path)
 
 
 def server_details(path) -> dict:
@@ -203,8 +249,19 @@ def update_one_workbook(
     password: str | None = None,
     log_folder=None,
     publisher_factory=None,
+    server_project: str | None = None,
+    server_name: str | None = None,
+    create_if_missing: bool = False,
+    show_all_tabs: bool = False,
 ) -> dict:
     """Set Forecast Start / Forecast Type in one .twb, save it, and publish it if asked.
+
+    The server workbook to replace is the one whose ID is saved in the file,
+    or - when ``server_project`` and ``server_name`` are given - the workbook
+    with that name in that project (published as new there if
+    ``create_if_missing``). After publishing, the file records the server
+    workbook's ID, so later publishes find it on their own.
+    ``show_all_tabs`` publishes with "Show sheets as tabs" on.
 
     When publishing, Tableau Server sign-in happens first: if it fails, the
     file is not changed."""
@@ -216,12 +273,31 @@ def update_one_workbook(
         raise ValueError(
             f'Forecast Type "{forecast_type}" should look like FY27 Forecast_102026.'
         )
+    from shared.friendly_errors import PlainLanguageError
+
     publisher = None
     details = None
+    existing = None
+    target = bool(server_project and server_name)
     if publish:
-        details = server_details(path)
         factory = publisher_factory or TableauServerPublisher
-        publisher = factory(details["server"], username, password, details["site"])
+        if target:
+            details = {"server": server_address(path), "site": "", "content_url": None}
+            publisher = factory(details["server"], username, password, details["site"])
+            try:
+                existing = publisher.find_by_name(server_project, server_name)
+            except Exception:
+                publisher.close()
+                raise
+            if existing is None and not create_if_missing:
+                publisher.close()
+                raise PlainLanguageError(
+                    f'There is no workbook called "{server_name}" in project "{server_project}". '
+                    'Check the name, or tick "publish as new if it isn\'t there". The file was not changed.'
+                )
+        else:
+            details = server_details(path)
+            publisher = factory(details["server"], username, password, details["site"])
     try:
         before = read_workbook_period(path)
         period = set_workbook_period(path, forecast_start, forecast_type)
@@ -238,8 +314,25 @@ def update_one_workbook(
             notes.append(
                 "No monthly Forecast Type filter was found, so only Forecast Start was changed."
             )
+        if period.get("forecast_type_filters_narrowed"):
+            notes.append(
+                f"{period['forecast_type_filters_narrowed']} Forecast Type filter(s) had several "
+                f"monthly forecasts ticked; now only {forecast_type} (plus Non Forecast) is."
+            )
         if publisher is not None:
-            published = publisher.publish(path, details["content_url"])
+            show_tabs = True if show_all_tabs else None
+            if target and existing is None:
+                published = publisher.publish_new(path, server_project, server_name, show_tabs=True)
+                notes.append("It was not on the server, so it was published as a new workbook.")
+            elif target:
+                published = publisher.publish(path, existing=existing, show_tabs=show_tabs)
+            else:
+                published = publisher.publish(path, details["content_url"], show_tabs=show_tabs)
+            if target and published.get("content_url"):
+                link_to_server_workbook(path, published["content_url"], details["site"])
+                notes.append("The file now records this server workbook, so next time it is found on its own.")
+            if show_all_tabs:
+                notes.append('Published with "Show sheets as tabs" on.')
             result.update(
                 published=True,
                 project=published.get("project"),
@@ -486,19 +579,87 @@ class TableauServerPublisher:
         )
         found, _ = self.server.workbooks.get(options)
         if len(found) != 1:
-            raise ValueError(
-                f'Expected one workbook on Tableau Server with ID "{content_url}"; found {len(found)}.'
+            from shared.friendly_errors import PlainLanguageError
+
+            if not found:
+                raise PlainLanguageError(
+                    f'The server workbook this file points to (ID "{content_url}") is not on '
+                    "Tableau Server: it was renamed, moved or deleted, or you can't see its "
+                    "project. Publish this workbook once from Tableau Desktop to the right "
+                    "project and name, then save the file; the app publishes it from then on."
+                )
+            raise PlainLanguageError(
+                f'{len(found)} workbooks on Tableau Server have the ID "{content_url}", so the '
+                "app can't tell which to replace. Publish it once from Tableau Desktop."
             )
         return found[0]
 
-    def publish(self, path, content_url: str) -> dict:
+    def project_id(self, project_name: str):
+        """The ID of the project with this name (case and spaces ignored), or None."""
         TSC = self._tsc
-        existing = self.find(content_url)
-        item = TSC.WorkbookItem(project_id=existing.project_id, name=existing.name, show_tabs=existing.show_tabs)
+        wanted = _key(project_name)
+        for project in TSC.Pager(self.server.projects):
+            if _key(project.name) == wanted:
+                return project.id
+        return None
+
+    def find_by_name(self, project_name: str, name: str):
+        """The workbook called ``name`` in ``project_name``, or None.
+
+        Raises when the project is not found, listing the closest names."""
+        from shared.friendly_errors import PlainLanguageError
+
+        TSC = self._tsc
+        if self.project_id(project_name) is None:
+            raise PlainLanguageError(
+                f'There is no project called "{project_name}" on Tableau Server that you can see. '
+                "Type it as it appears on the server, e.g. Cable Bahamas Group Dashboard."
+            )
+        options = TSC.RequestOptions(pagesize=1000)
+        options.filter.add(
+            TSC.Filter(TSC.RequestOptions.Field.Name, TSC.RequestOptions.Operator.Equals, name)
+        )
+        found = [w for w in TSC.Pager(self.server.workbooks, options)
+                 if _key(w.project_name) == _key(project_name)]
+        if len(found) > 1:
+            raise PlainLanguageError(
+                f'{len(found)} workbooks called "{name}" are in project "{project_name}".'
+            )
+        return found[0] if found else None
+
+    def where_is(self, content_url: str) -> str:
+        """Plain words for where a server workbook ID is, for messages."""
+        try:
+            found = self.find(content_url)
+            return f'"{found.name}" in project "{found.project_name}"'
+        except Exception:
+            return "not on the server"
+
+    def publish(self, path, content_url: str | None = None, *, existing=None,
+                show_tabs: bool | None = None) -> dict:
+        TSC = self._tsc
+        existing = existing or self.find(content_url)
+        item = TSC.WorkbookItem(
+            project_id=existing.project_id,
+            name=existing.name,
+            show_tabs=existing.show_tabs if show_tabs is None else show_tabs,
+        )
         published = self.server.workbooks.publish(item, str(path), TSC.Server.PublishMode.Overwrite)
+        return self._result(published, existing.project_name)
+
+    def publish_new(self, path, project_name: str, name: str, *, show_tabs: bool = True) -> dict:
+        TSC = self._tsc
+        project_id = self.project_id(project_name)
+        item = TSC.WorkbookItem(project_id=project_id, name=name, show_tabs=show_tabs)
+        published = self.server.workbooks.publish(item, str(path), TSC.Server.PublishMode.CreateNew)
+        return self._result(published, project_name)
+
+    @staticmethod
+    def _result(published, project_name) -> dict:
         return {
-            "project": existing.project_name,
+            "project": project_name,
             "name": published.name,
+            "content_url": getattr(published, "content_url", "") or "",
             "updated_at": str(getattr(published, "updated_at", "") or ""),
             "webpage_url": getattr(published, "webpage_url", "") or "",
         }

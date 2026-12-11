@@ -67,6 +67,11 @@ class WorkbookUpdateView(tb.Frame):
         self.forecast_start_var = tb.StringVar(value=f"{start:%m/%d/%Y}")
         self.forecast_type_var = tb.StringVar(value=previous_forecast_type(start))
         self.publish_var = tb.BooleanVar(value=False)
+        self.server_link_var = tb.StringVar(value="")
+        self.server_project_var = tb.StringVar(value="")
+        self.server_name_var = tb.StringVar(value="")
+        self.create_new_var = tb.BooleanVar(value=False)
+        self.show_tabs_var = tb.BooleanVar(value=False)
         self.mode_var = tb.StringVar(value="one")
         self.category_vars = {}
         self.workbook_check_vars = {}
@@ -113,6 +118,29 @@ class WorkbookUpdateView(tb.Frame):
         tb.Label(card, textvariable=self.current_var, bootstyle="info").grid(
             row=1, column=1, columnspan=2, sticky="w", padx=8, pady=(10, 0)
         )
+        tb.Label(card, text="On Tableau Server").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        tb.Label(card, textvariable=self.server_link_var, bootstyle="info").grid(
+            row=2, column=1, columnspan=2, sticky="w", padx=8, pady=(6, 0)
+        )
+        # Only needed when the file has no server ID, or its ID is out of date.
+        target = tb.Frame(card)
+        target.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        tb.Label(target, text="Replace on server (optional): project").pack(side="left")
+        tb.Entry(target, textvariable=self.server_project_var, width=30).pack(side="left", padx=(6, 12))
+        tb.Label(target, text="workbook name").pack(side="left")
+        tb.Entry(target, textvariable=self.server_name_var, width=34).pack(side="left", padx=(6, 12))
+        tb.Checkbutton(
+            target, text="publish as new if it isn't there", variable=self.create_new_var,
+        ).pack(side="left")
+        tb.Label(
+            card,
+            text=(
+                "Leave project and name blank to replace the server workbook the file already "
+                "points to. Fill them in when the file isn't on the server yet or points to a "
+                "workbook that was renamed; the file then remembers it."
+            ),
+            font=("Segoe UI", 9), bootstyle="secondary", wraplength=820, justify="left",
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self.multi_card = self._build_multi_card(self.body)
         settings = tb.Labelframe(self, text="New settings", padding=16)
         settings.pack(fill="x", pady=(0, 12))
@@ -137,6 +165,11 @@ class WorkbookUpdateView(tb.Frame):
             variable=self.publish_var,
             bootstyle="round-toggle",
         ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(12, 0))
+        tb.Checkbutton(
+            settings,
+            text="Show every sheet as a tab on the server (\"Show sheets as tabs\")",
+            variable=self.show_tabs_var,
+        ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         actions = tb.Frame(self)
         actions.pack(fill="x", pady=(0, 12))
@@ -258,7 +291,15 @@ class WorkbookUpdateView(tb.Frame):
             self._show_current()
 
     def _show_current(self) -> None:
-        from automations.forecast.publish_service import read_workbook_period
+        from automations.forecast.publish_service import read_workbook_period, server_details
+
+        try:
+            details = server_details(self.workbook_var.get().strip())
+            self.server_link_var.set(f'linked (server ID "{details["content_url"]}")')
+        except Exception:
+            self.server_link_var.set(
+                "not linked - fill in the project and name below to publish it"
+            )
 
         try:
             self.current_var.set(describe_period(read_workbook_period(self.workbook_var.get().strip())))
@@ -296,8 +337,23 @@ class WorkbookUpdateView(tb.Frame):
             return
         forecast_type = self.forecast_type_var.get().strip()
         publish = bool(self.publish_var.get())
+        project = self.server_project_var.get().strip()
+        name = self.server_name_var.get().strip()
+        if publish and bool(project) != bool(name):
+            messagebox.showerror(
+                "Update Workbook", "Fill in both the server project and workbook name, or neither.",
+                parent=top,
+            )
+            return
+        where = ""
+        if publish and project:
+            where = (f'\nOn the server: "{name}" in project "{project}"'
+                     + (" (published as new if it isn't there)" if self.create_new_var.get() else "")
+                     + "\n")
+        if publish and self.show_tabs_var.get():
+            where += 'Every sheet will show as a tab on the server.\n'
         question = (
-            f"{path.name}\n\n"
+            f"{path.name}\n{where}\n"
             f"Forecast Start: {forecast_start:%m/%d/%Y}\n"
             f"Forecast Type: {forecast_type}\n\n"
             "The workbook file will be saved with these settings"
@@ -322,6 +378,10 @@ class WorkbookUpdateView(tb.Frame):
             "forecast_start": forecast_start,
             "forecast_type": forecast_type,
             "publish": publish,
+            "server_project": project or None,
+            "server_name": name or None,
+            "create_if_missing": bool(self.create_new_var.get()),
+            "show_all_tabs": bool(self.show_tabs_var.get()),
             **credentials,
         }
         threading.Thread(target=self._run_update, args=(inputs,), daemon=True).start()
@@ -407,6 +467,16 @@ class WorkbookUpdateView(tb.Frame):
         if result.get("log_file"):
             self.result_var.set(f"Log: {result['log_file']}")
         get_attention(self, success=not result["failed"])
+        failures = [item for item in result["results"] if item["status"] == "FAILED"]
+        if failures:
+            messagebox.showwarning(
+                "Update Workbooks",
+                f"{len(failures)} workbook(s) need attention:\n\n"
+                + "\n\n".join(f"{item['workbook']}\n    {item['note']}" for item in failures[:12])
+                + (f"\n\n... and {len(failures) - 12} more (see the table and log)."
+                   if len(failures) > 12 else ""),
+                parent=self.winfo_toplevel(),
+            )
 
     def _run_update(self, inputs: dict) -> None:
         from automations.forecast.publish_service import update_one_workbook

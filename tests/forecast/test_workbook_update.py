@@ -17,9 +17,22 @@ class FakePublisher:
         self.closed = False
         FakePublisher.instances.append(self)
 
-    def publish(self, path, content_url):
+    def publish(self, path, content_url=None, *, existing=None, show_tabs=None):
         self.published.append((path.name, content_url, path.read_text(encoding="utf-8")))
-        return {"project": "Finance", "name": "Legal", "webpage_url": "http://server/legal"}
+        self.show_tabs = show_tabs
+        return {"project": "Finance", "name": "Legal", "webpage_url": "http://server/legal",
+                "content_url": "Legal"}
+
+    # Looking up by project and name (for files with no or a wrong server ID).
+    server_workbooks = {}
+
+    def find_by_name(self, project, name):
+        return self.server_workbooks.get((project, name))
+
+    def publish_new(self, path, project, name, *, show_tabs=True):
+        self.published.append((path.name, None, path.read_text(encoding="utf-8")))
+        self.created = (project, name, show_tabs)
+        return {"project": project, "name": name, "content_url": "FY27FORECASTWORKBOOKS"}
 
     def close(self):
         self.closed = True
@@ -209,10 +222,10 @@ def test_many_failed_sign_in_changes_nothing(tmp_path):
 
 def test_many_one_publish_failure_does_not_stop_the_rest(tmp_path):
     class Flaky(FakePublisher):
-        def publish(self, path, content_url):
+        def publish(self, path, content_url=None, **kwargs):
             if path.name == "A.twb":
                 raise RuntimeError("boom")
-            return super().publish(path, content_url)
+            return super().publish(path, content_url, **kwargs)
 
     result = pub.update_many_workbooks(
         [_twb(tmp_path, "A.twb"), _twb(tmp_path, "B.twb")],
@@ -284,3 +297,52 @@ def test_token_sign_in_is_used_when_set_up(monkeypatch):
     # A typed user name still signs in with the password.
     pub.TableauServerPublisher("http://server", "NEWCOMOBILE\\me", "pw")
     assert calls["auth"][0] == "TableauAuth"
+
+
+def _without_server_id(tmp_path, name="FY27 FORECAST WORKBOOKS.twb"):
+    import re
+
+    path = _twb(tmp_path, name)
+    path.write_text(re.sub(r"<repository-location[^>]*/>", "", path.read_text(encoding="utf-8")),
+                    encoding="utf-8")
+    return path
+
+
+def test_file_without_id_is_linked_to_the_named_server_workbook(tmp_path):
+    FakePublisher.instances.clear()
+    FakePublisher.server_workbooks = {("Cable Bahamas Group Dashboard", "FY27 FORECAST WORKBOOKS"): object()}
+    path = _without_server_id(tmp_path)
+    result = pub.update_one_workbook(
+        path, forecast_start=date(2026, 12, 1), forecast_type="FY27 Forecast_112026",
+        publish=True, username="me", password="pw", publisher_factory=FakePublisher,
+        server_project="Cable Bahamas Group Dashboard", server_name="FY27 FORECAST WORKBOOKS",
+        show_all_tabs=True,
+    )
+    assert result["published"] and FakePublisher.instances[0].show_tabs is True
+    assert pub.server_details(path)["content_url"] == "Legal"   # ID now saved in the file
+    FakePublisher.server_workbooks = {}
+
+
+def test_named_workbook_missing_is_published_new_only_when_asked(tmp_path):
+    FakePublisher.instances.clear()
+    FakePublisher.server_workbooks = {}
+    path = _without_server_id(tmp_path)
+    before = path.read_text(encoding="utf-8")
+    kwargs = dict(forecast_start=date(2026, 12, 1), forecast_type="FY27 Forecast_112026",
+                  publish=True, username="me", password="pw", publisher_factory=FakePublisher,
+                  server_project="Cable Bahamas Group Dashboard", server_name="FY27 FORECAST WORKBOOKS")
+    with pytest.raises(Exception, match="no workbook called"):
+        pub.update_one_workbook(path, **kwargs)
+    assert path.read_text(encoding="utf-8") == before
+    pub.update_one_workbook(path, create_if_missing=True, **kwargs)
+    assert FakePublisher.instances[-1].created == (
+        "Cable Bahamas Group Dashboard", "FY27 FORECAST WORKBOOKS", True)
+    assert pub.server_details(path)["content_url"] == "FY27FORECASTWORKBOOKS"
+
+
+def test_several_monthly_forecasts_are_narrowed_to_one(tmp_path):
+    path = _twb(tmp_path)
+    result = pub.update_one_workbook(path, forecast_start=date(2026, 12, 1),
+                                     forecast_type="FY27 Forecast_112026")
+    assert pub.read_workbook_period(path)["forecast_types"] == ["FY27 Forecast_112026"]
+    assert "Non Forecast" in path.read_text(encoding="utf-8")
