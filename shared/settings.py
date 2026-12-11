@@ -37,6 +37,14 @@ DEFAULTS: dict[str, Any] = {
     # Step 4: the synced "FY27 Forecast Workbooks" folder (department folders
     # inside). Blank = find the "Add shortcut to My files" copy in OneDrive.
     "forecast_workbooks_folder": "",
+    # Tableau Server sign-in for publishing is personal: each person uses their
+    # own account. A personal access token is set with the TABLEAU_PAT_NAME and
+    # TABLEAU_PAT_SECRET environment variables on that person's PC; otherwise the
+    # app asks for a user name and password. Never put a token in settings.json.
+    "tableau_pat_name": "",
+    # The user name last typed in the sign-in box (remembered per person; the
+    # password never is).
+    "tableau_username": "",
     # Default folders on the Initial Budget Setup page.
     "budget_source_folder": r"E:\Sources\Budgets",
     "budget_output_folder": r"E:\Sources\Forecast",

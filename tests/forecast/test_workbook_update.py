@@ -234,3 +234,53 @@ def test_publish_without_step3_lists_every_category_workbook():
     plan = pub.publishable_workbooks("Other")
     expected = {r["individual_tableau_workbook"] for r in routes_for(["Other"]) if r.get("individual_tableau_workbook")}
     assert {p.name for p in plan["publish"]} == expected and not plan["skipped"]
+
+
+def test_missing_tableau_library_gives_a_clear_message(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_tsc(name, *args, **kwargs):
+        if name == "tableauserverclient":
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_tsc)
+    from shared.friendly_errors import PlainLanguageError
+
+    with pytest.raises(PlainLanguageError, match="tableauserverclient"):
+        pub.TableauServerPublisher("http://server", "me", "x")
+
+
+def test_token_sign_in_is_used_when_set_up(monkeypatch):
+    import sys
+    import types
+
+    calls = {}
+
+    class Auth:
+        def __init__(self, *args, **kwargs):
+            calls["auth"] = (type(self).__name__, args, kwargs)
+
+    class PersonalAccessTokenAuth(Auth):
+        pass
+
+    class TableauAuth(Auth):
+        pass
+
+    class Server:
+        def __init__(self, url, use_server_version=True):
+            self.auth = types.SimpleNamespace(sign_in=lambda auth: None, sign_out=lambda: None)
+
+    fake = types.SimpleNamespace(
+        Server=Server, PersonalAccessTokenAuth=PersonalAccessTokenAuth, TableauAuth=TableauAuth
+    )
+    monkeypatch.setitem(sys.modules, "tableauserverclient", fake)
+    monkeypatch.setattr(pub, "token_sign_in", lambda: {"token_name": "FPA"})
+    monkeypatch.setenv("TABLEAU_PAT_SECRET", "s3cret")
+    pub.TableauServerPublisher("http://server", None, None)
+    assert calls["auth"] == ("PersonalAccessTokenAuth", ("FPA", "s3cret"), {"site_id": ""})
+    # A typed user name still signs in with the password.
+    pub.TableauServerPublisher("http://server", "NEWCOMOBILE\\me", "pw")
+    assert calls["auth"][0] == "TableauAuth"

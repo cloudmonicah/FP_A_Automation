@@ -10,6 +10,7 @@ hiddenimports = (
     + collect_submodules("ui")
     + collect_submodules("pywinauto")
     + collect_submodules("comtypes")
+    + collect_submodules("tableauserverclient")
 )
 
 a = Analysis(

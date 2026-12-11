@@ -16,7 +16,7 @@ from tkinter import filedialog, messagebox
 import ttkbootstrap as tb
 
 from shared.friendly_errors import PlainLanguageError, explain
-from ui.common import ask_tableau_credentials, confirm_close_tableau, get_attention
+from ui.common import confirm_close_tableau, get_attention, tableau_sign_in
 
 log = logging.getLogger(__name__)
 
@@ -308,8 +308,8 @@ class WorkbookUpdateView(tb.Frame):
             return
         credentials = {}
         if publish:
-            credentials = ask_tableau_credentials(self, "Sign in, save and publish")
-            if not credentials:
+            credentials = tableau_sign_in(self, "Sign in, save and publish")
+            if credentials is None:
                 return
         if not confirm_close_tableau(self):
             return
@@ -353,8 +353,8 @@ class WorkbookUpdateView(tb.Frame):
             return
         credentials = {}
         if publish:
-            credentials = ask_tableau_credentials(self, "Sign in, save and publish")
-            if not credentials:
+            credentials = tableau_sign_in(self, "Sign in, save and publish")
+            if credentials is None:
                 return
         if not confirm_close_tableau(self):
             return

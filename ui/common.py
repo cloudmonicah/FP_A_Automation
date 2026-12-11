@@ -124,6 +124,28 @@ def notify_finished(widget, title: str, message: str, *, success: bool = True, o
         messagebox.showinfo(title, message, parent=window)
 
 
+def default_tableau_username() -> str:
+    """DOMAIN\\user for this Windows sign-in (Tableau Server uses Active Directory)."""
+    import getpass
+    import os
+
+    user = os.environ.get("USERNAME") or getpass.getuser()
+    domain = os.environ.get("USERDOMAIN", "")
+    if domain and domain.upper() != os.environ.get("COMPUTERNAME", "").upper():
+        return f"{domain}\\{user}"
+    return user
+
+
+def tableau_sign_in(widget, button_text: str = "Sign in and publish") -> dict | None:
+    """Sign-in details for publishing: none needed when this PC has a personal
+    access token set up (returns {}); otherwise asks for a user name and password."""
+    from automations.forecast.publish_service import token_sign_in
+
+    if token_sign_in():
+        return {}
+    return ask_tableau_credentials(widget, button_text)
+
+
 def ask_tableau_credentials(widget, button_text: str = "Sign in and publish") -> dict | None:
     """Ask for a Tableau Server user name and password, for this run only.
 
@@ -142,11 +164,18 @@ def ask_tableau_credentials(widget, button_text: str = "Sign in and publish") ->
     frame.pack(fill="both", expand=True)
     tb.Label(
         frame,
-        text="Your Tableau Server sign-in. It is used for this publish only and is not saved.",
+        text=(
+            "Your own Tableau Server sign-in, as on http://10.160.39.21: user name with "
+            "its domain (for example NEWCOMOBILE\\moncloud) and password. The user "
+            "name is remembered; the password is used for this publish only and is not saved."
+        ),
         wraplength=320,
         justify="left",
     ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
-    username = tb.StringVar(value=getpass.getuser())
+    from shared import settings
+
+    remembered = str(settings.load().get("tableau_username") or "").strip()
+    username = tb.StringVar(value=remembered or default_tableau_username())
     password = tb.StringVar()
     tb.Label(frame, text="User name").grid(row=1, column=0, sticky="w", pady=4)
     tb.Entry(frame, textvariable=username, width=30).grid(row=1, column=1, pady=4)
@@ -159,6 +188,10 @@ def ask_tableau_credentials(widget, button_text: str = "Sign in and publish") ->
         if username.get().strip() and password.get():
             answer["username"] = username.get().strip()
             answer["password"] = password.get()
+            try:  # remember the user name (never the password) for next time
+                settings.save_user_settings({"tableau_username": answer["username"]})
+            except OSError:
+                pass
             dialog.destroy()
 
     buttons = tb.Frame(frame)

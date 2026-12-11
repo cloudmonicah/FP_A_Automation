@@ -11,6 +11,8 @@
 | Read access to the financial statements | They pick these in the app each month. |
 | Write access to the validation output folder | Reports are saved there. |
 | Excel | Only to open the reports. Close a report in Excel before re-running that validation, or Windows will block the save. |
+| OneDrive shortcut to **FY27 Forecast Workbooks** ("Add shortcut to My files") | Monthly Forecast Step 4 copies the Excel workbooks into its department folders. |
+| Their **own** Tableau Server account with publish rights on the workbooks' projects | Update Workbook Filters publishes as the person signed in. They type their own user name and password, or set up their own personal access token (see the README). Never share a token or password. |
 
 Colleagues do **not** need Python.
 

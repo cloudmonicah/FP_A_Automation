@@ -400,15 +400,77 @@ def update_many_workbooks(
 # ============================================================
 
 
-class TableauServerPublisher:
-    """Signs in once and overwrites workbooks in their current project."""
+TOKEN_NAME_VARIABLE = "TABLEAU_PAT_NAME"
+TOKEN_SECRET_VARIABLE = "TABLEAU_PAT_SECRET"
 
-    def __init__(self, server_url: str, username: str, password: str, site: str = ""):
-        import tableauserverclient as TSC
+
+def token_sign_in() -> dict | None:
+    """This person's own personal access token, if they set one up on their PC.
+
+    Each person signs in as themselves: a token is personal, so it is kept in
+    that person's Windows environment variables (TABLEAU_PAT_NAME and
+    TABLEAU_PAT_SECRET), never in settings.json, the .exe folder or the log.
+    Without one, the app asks for their Tableau Server user name and password."""
+    import os
+
+    from shared import settings
+
+    name = (os.environ.get(TOKEN_NAME_VARIABLE) or str(settings.load().get("tableau_pat_name") or "")).strip()
+    secret = os.environ.get(TOKEN_SECRET_VARIABLE, "")
+    return {"token_name": name} if name and secret else None
+
+
+class TableauServerPublisher:
+    """Signs in once and overwrites workbooks in their current project.
+
+    With no user name it signs in with the personal access token (see
+    ``token_sign_in``), the way the API version of the app did."""
+
+    def __init__(self, server_url: str, username: str | None, password: str | None, site: str = ""):
+        import os
+
+        try:
+            import tableauserverclient as TSC
+        except ImportError as exc:
+            from shared.friendly_errors import PlainLanguageError
+
+            raise PlainLanguageError(
+                "Publishing needs the Tableau Server add-on (tableauserverclient), which is not "
+                "installed in this copy of the app. Run: pip install -r requirements.txt"
+            ) from exc
 
         self._tsc = TSC
         self.server = TSC.Server(server_url, use_server_version=True)
-        self.server.auth.sign_in(TSC.TableauAuth(username, password, site_id=site))
+        token = None if username else token_sign_in()
+        if token:
+            auth = TSC.PersonalAccessTokenAuth(
+                token["token_name"], os.environ[TOKEN_SECRET_VARIABLE], site_id=site
+            )
+            who = f'token "{token["token_name"]}"'
+        else:
+            auth = TSC.TableauAuth(username or "", password or "", site_id=site)
+            who = f'"{username}"'
+        try:
+            self.server.auth.sign_in(auth)
+        except Exception as exc:
+            if "401" not in str(exc) and "Sign" not in type(exc).__name__:
+                raise
+            from shared.friendly_errors import PlainLanguageError
+
+            if token:
+                raise PlainLanguageError(
+                    f"Tableau Server did not accept the sign-in with {who}. Check the token has not "
+                    "expired or been revoked (My Account Settings on Tableau Server) and that the "
+                    f"{TOKEN_SECRET_VARIABLE} environment variable holds its secret. To sign in with "
+                    f"your user name and password instead, remove the {TOKEN_NAME_VARIABLE} and "
+                    f"{TOKEN_SECRET_VARIABLE} environment variables."
+                ) from exc
+            raise PlainLanguageError(
+                f"Tableau Server did not accept the sign-in for {who}. It uses Windows "
+                "(Active Directory) accounts: type the user name with its domain, for example "
+                "NEWCOMOBILE\\moncloud, and your Windows password. If that still fails, check "
+                "you can sign in to http://10.160.39.21 in a browser with the same details."
+            ) from exc
 
     def close(self):
         try:
