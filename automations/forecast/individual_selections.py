@@ -305,6 +305,13 @@ SELECTIONS = {
                 'CBL',
             ],
         },
+        # The tab also shows the B2B marketing lines (GL FS Category, which
+        # tells them apart, is not in its rows); the consolidated workbook
+        # puts those on Marketing - B2B (CBL), so that sheet is added to
+        # the Excel side - December 2026.
+        "excel_companion_sheets": [
+            ("FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx", "Marketing - B2B (CBL)"),
+        ],
         # Not checkable in the individual tab's rows: GL Bus Code Name (include 6), GL FS Category (include 1), Type (include 4)
     },
     ('FY27 OPEX ALIV Business', 'ALIV'): {
@@ -316,6 +323,13 @@ SELECTIONS = {
                 'ALIV',
             ],
         },
+        # The tab also shows the B2B marketing lines (GL FS Category, which
+        # tells them apart, is not in its rows); the consolidated workbook
+        # puts those on Marketing - B2B (ALIV), so that sheet is added to
+        # the Excel side - December 2026.
+        "excel_companion_sheets": [
+            ("FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx", "Marketing - B2B (ALIV)"),
+        ],
         # Not checkable in the individual tab's rows: GL FS Category (include 1), Type (include 4)
     },
     ('FY27 CBL OPEX Finance', 'CBL'): {

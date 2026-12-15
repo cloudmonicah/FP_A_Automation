@@ -478,6 +478,22 @@ def validate_route_from_tableau_rows(
         worksheet_name=route["excel_sheet"],
     )
 
+    # The individual tab also holds lines the consolidated workbook puts on
+    # other sheets (ALIV Business.twb's Monthly Forecast includes the B2B
+    # marketing lines, filled into Marketing - B2B): compare the tab with this
+    # sheet plus those sheets.
+    companion_notes = []
+    for companion_workbook, companion_sheet in route.get("excel_companion_sheets") or ():
+        companion_filename = resolve_forecast_workbook_name(companion_workbook, target_month_abbr)
+        companion_total = get_excel_forecast_grand_total(
+            workbook_path=forecast_folder / companion_filename,
+            worksheet_name=companion_sheet,
+        )
+        excel_total += companion_total
+        companion_notes.append(
+            f"{Path(companion_filename).stem.rsplit('_', 1)[0]} / {companion_sheet} ({companion_total:,.0f})"
+        )
+
     # Every month is selected in the tab before it opens, so a month missing
     # from the copy had no figures in Tableau: noted, not an error.
     missing = missing_fiscal_months(tableau_rows[0].keys(), fiscal_end) if fiscal_end and tableau_rows else []
@@ -510,7 +526,17 @@ def validate_route_from_tableau_rows(
         "tableau_grand_total": (comparison["tableau_grand_total"]),
         "variance": comparison["variance"],
         "status": comparison["status"],
-        "note": (f"Tableau had no figures for {describe_months(missing)}." if missing else ""),
+        "note": " ".join(
+            part
+            for part in (
+                (
+                    "Excel total includes " + "; ".join(companion_notes)
+                    + ", which the Tableau tab also covers."
+                ) if companion_notes else "",
+                f"Tableau had no figures for {describe_months(missing)}." if missing else "",
+            )
+            if part
+        ),
     }
 
 
@@ -994,9 +1020,16 @@ def run_grouped_individual_validation(
     forecast_start: date | None = None,
     forecast_type: str | None = None,
     raw_output_folder: str | Path | None = None,
+    tableau_source: str = "Tableau Desktop",
+    credentials: dict | None = None,
+    reader_factory=None,
 ) -> dict:
     """
     Stage 5B controlled runner.
+
+    ``tableau_source`` "Tableau Server": each workbook is set to the period
+    and saved as before, then published (only when it changed) and its tab
+    downloaded from the server - Tableau Desktop is not opened.
 
     ``raw_output_folder``: where a copy of each individual Tableau crosstab is
     kept (Forecast Validation\\Tableau Raw Copies\\Step 3), so a variance can be
@@ -1055,6 +1088,21 @@ def run_grouped_individual_validation(
     if forecast_start is None:
         forecast_start = date(forecast_year, forecast_month, 1)
 
+    from_server = tableau_source == "Tableau Server"
+    server = {"reader": None}
+    if from_server and selected_routes:
+        # Sign in once, before any workbook is changed; a refused sign-in
+        # stops the run (trying it per workbook could lock the account).
+        from .server_tabs import open_reader
+
+        first = Path(selected_routes[0]["individual_tableau_folder"]) / selected_routes[0]["individual_tableau_workbook"]
+        server["reader"] = (reader_factory or open_reader)(
+            first, credentials, raw_output_folder=raw_output_folder
+        )
+
+    def server_reader(_source):
+        return server["reader"]
+
     for route in selected_routes:
         source = (
             Path(route["individual_tableau_folder"])
@@ -1098,18 +1146,28 @@ def run_grouped_individual_validation(
                 record["forecast_type"] = preparation["forecast_type"]
                 record["period_mode"] = preparation["period_mode"]
 
-                open_tableau_workbook(tableau_workbook_path=source)
-                opened = True
-                record["opened"] = True
-                if wait_seconds:
-                    time.sleep(wait_seconds)
+                if from_server:
+                    from .publish_service import set_opening_value
 
-                tableau_rows = get_tableau_crosstab_rows(
-                    worksheet_name=preparation["worksheet"],
-                    tableau_workbook_path=source,
-                    **({"raw_output_folder": raw_output_folder,
-                        "sequence_number": len(results) + 1} if raw_output_folder else {}),
-                )
+                    set_opening_value(source, forecast_start)
+                    reader = server_reader(source)
+                    record["published"] = reader.make_current(source)
+                    tableau_rows = reader.read_tab(
+                        source, preparation["worksheet"], len(results) + 1
+                    )
+                else:
+                    open_tableau_workbook(tableau_workbook_path=source)
+                    opened = True
+                    record["opened"] = True
+                    if wait_seconds:
+                        time.sleep(wait_seconds)
+
+                    tableau_rows = get_tableau_crosstab_rows(
+                        worksheet_name=preparation["worksheet"],
+                        tableau_workbook_path=source,
+                        **({"raw_output_folder": raw_output_folder,
+                            "sequence_number": len(results) + 1} if raw_output_folder else {}),
+                    )
                 result = validate_route_from_tableau_rows(
                     route=route,
                     forecast_folder=forecast_folder,
@@ -1170,6 +1228,9 @@ def run_grouped_individual_validation(
             )
 
         workbook_results.append(workbook_record)
+
+    if server["reader"] is not None:
+        server["reader"].close()
 
     # One result per selected route, in order: tag each with its category.
     for route, item in zip(selected_routes, results):

@@ -558,3 +558,53 @@ def test_a_tab_tableau_could_not_open_is_tried_once_more(tmp_path, monkeypatch):
         forecast_year=2026, open_wait_seconds=0, forecast_start=date(2026, 10, 1),
         forecast_type="FY27 Forecast_102026")
     assert len(calls) == 2 and out["results"][0]["status"] == "PASS"
+
+
+def test_companion_sheet_is_added_to_the_excel_side(tmp_path):
+    """ALIV Business.twb's Monthly Forecast also holds the B2B marketing lines,
+    which the consolidated workbook puts on Marketing - B2B (December 2026)."""
+    from openpyxl import load_workbook as _load
+
+    _forecast_sheet(tmp_path / "FY27 OPEX ALIV Business_Dec Forecast.xlsx", "ALIV", 636744)
+    marketing = tmp_path / "FY27 OPEX Consumer Marketing & Product Development_Dec Forecast.xlsx"
+    _forecast_sheet(marketing, "Marketing - B2B (ALIV)", 154719)
+    wb = _load(marketing)
+    wb.create_sheet("Marketing - ALIV")  # other sheets are not added
+    wb.save(marketing)
+
+    route = {
+        "workbook": "FY27 OPEX ALIV Business_Aug Forecast.xlsx",
+        "excel_sheet": "ALIV",
+        "individual_tableau_workbook": "ALIV Business.twb",
+        "individual_tableau_worksheet": "Monthly Forecast",
+        "validation_status": "confirmed",
+        "individual_include": {"Company": ["ALIV"]},
+        "excel_companion_sheets": [
+            ("FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx", "Marketing - B2B (ALIV)"),
+        ],
+    }
+    rows = [
+        {"Company": "ALIV", "GL Account Mapping": "PAYROLL", "Grand Total": "636,744"},
+        {"Company": "ALIV", "GL Account Mapping": "SPONSORSHIP", "Grand Total": "154,719"},
+        {"Company": "CBL", "GL Account Mapping": "PAYROLL", "Grand Total": "3,650,013"},
+    ]
+    result = vs.validate_route_from_tableau_rows(route, tmp_path, "Dec", rows)
+
+    assert result["excel_grand_total"] == 791463
+    assert result["tableau_grand_total"] == 791463
+    assert result["status"] == "PASS"
+    assert "Marketing - B2B (ALIV) (154,719)" in result["note"]
+
+
+def test_aliv_business_sheets_include_their_b2b_marketing_sheet():
+    from automations.forecast import mapping
+
+    companions = {
+        route["excel_sheet"]: route.get("excel_companion_sheets")
+        for route in mapping.FORECAST_ROUTES
+        if route["workbook"].startswith("FY27 OPEX ALIV Business_")
+    }
+    assert companions == {
+        "CBL": [("FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx", "Marketing - B2B (CBL)")],
+        "ALIV": [("FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx", "Marketing - B2B (ALIV)")],
+    }

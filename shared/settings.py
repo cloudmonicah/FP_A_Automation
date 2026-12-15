@@ -45,6 +45,9 @@ DEFAULTS: dict[str, Any] = {
     # The user name last typed in the sign-in box (remembered per person; the
     # password never is).
     "tableau_username": "",
+    # Steps 2 and 3 read the Tableau tabs from "Tableau Desktop" (open the
+    # .twb and copy) or "Tableau Server" (publish the period, then download).
+    "forecast_tab_source": "Tableau Desktop",
     # Default folders on the Initial Budget Setup page.
     "budget_source_folder": r"E:\Sources\Budgets",
     "budget_output_folder": r"E:\Sources\Forecast",

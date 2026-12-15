@@ -84,6 +84,51 @@ def publishable_workbooks(category: str, step3_result: dict | None = None) -> di
 # ============================================================
 
 
+def _set_opening_parameters(root, parameters, start_value: str) -> int:
+    """Some workbooks (Consumer Revenue) reset Forecast Start from another
+    parameter every time they open, which the server does on every view:
+    that one must hold the same month or the server shows the old one."""
+    sources = {
+        c.get("default-value-field").split("].[")[-1].strip("[]")
+        for c in parameters
+        if c.get("default-value-field")
+    }
+    changed = 0
+    for column in root.iter("column"):
+        if "param-domain-type" in column.attrib and str(column.get("name") or "").strip("[]") in sources:
+            column.set("value", start_value)
+            calculation = column.find("calculation")
+            if calculation is not None:
+                calculation.set("formula", start_value)
+            members = column.find("members")
+            if members is not None and not any(m.get("value") == start_value for m in members):
+                ET.SubElement(members, "member", value=start_value)
+            changed += 1
+    return changed
+
+
+def set_opening_value(path, forecast_start: date) -> bool:
+    """Save ``forecast_start`` in the parameter Forecast Start resets from on
+    opening, if the workbook has one. Returns True when the file changed."""
+    path = Path(path)
+    tree = ET.parse(path)
+    root = tree.getroot()
+    start_value = f"#{forecast_start:%Y-%m-%d}#"
+    parameters = [
+        column
+        for column in root.iter("column")
+        if "param-domain-type" in column.attrib
+        and any(_key(column.get(f)) == "forecaststart" for f in ("caption", "name"))
+    ]
+    if not any(c.get("default-value-field") for c in parameters):
+        return False
+    _set_opening_parameters(root, parameters, start_value)
+    temporary = path.with_name(f"{path.stem}.publishing.tmp")
+    tree.write(temporary, encoding="utf-8", xml_declaration=True)
+    os.replace(temporary, path)
+    return True
+
+
 def set_workbook_period(path, forecast_start: date, forecast_type: str) -> dict:
     """Set Forecast Start and Forecast Type everywhere in the saved workbook."""
     path = Path(path)
@@ -106,6 +151,7 @@ def set_workbook_period(path, forecast_start: date, forecast_type: str) -> dict:
         members = column.find("members")
         if members is not None and not any(m.get("value") == start_value for m in members):
             ET.SubElement(members, "member", value=start_value)
+    _set_opening_parameters(root, parameters, start_value)
     type_filters = 0
     narrowed = 0
     for item in root.iter("filter"):
@@ -298,6 +344,13 @@ def update_one_workbook(
         else:
             details = server_details(path)
             publisher = factory(details["server"], username, password, details["site"])
+            try:
+                # Before the file is changed: is it pointing at a live workbook?
+                existing = publisher.find(details["content_url"])
+                publisher.refuse_archive(existing.project_id, existing.name, path)
+            except Exception:
+                publisher.close()
+                raise
     try:
         before = read_workbook_period(path)
         period = set_workbook_period(path, forecast_start, forecast_type)
@@ -327,7 +380,7 @@ def update_one_workbook(
             elif target:
                 published = publisher.publish(path, existing=existing, show_tabs=show_tabs)
             else:
-                published = publisher.publish(path, details["content_url"], show_tabs=show_tabs)
+                published = publisher.publish(path, existing=existing, show_tabs=show_tabs)
             if target and published.get("content_url"):
                 link_to_server_workbook(path, published["content_url"], details["site"])
                 notes.append("The file now records this server workbook, so next time it is found on its own.")
@@ -513,6 +566,59 @@ def token_sign_in() -> dict | None:
     return {"token_name": name} if name and secret else None
 
 
+PUBLISHED_STATE_FILE = "server_published.json"
+
+
+def _published_state_path() -> Path:
+    from shared import settings
+
+    return settings.user_dir() / PUBLISHED_STATE_FILE
+
+
+def file_fingerprint(path) -> str:
+    import hashlib
+
+    return hashlib.sha1(Path(path).read_bytes()).hexdigest()
+
+
+def remember_published(path, result: dict) -> None:
+    """Note which file content the app last published to which server workbook,
+    so reading tabs from the server can skip publishing an unchanged file."""
+    import json
+
+    if not result.get("content_url"):
+        return
+    state_path = _published_state_path()
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+    except (OSError, ValueError):
+        state = {}
+    state[result["content_url"]] = {
+        "fingerprint": file_fingerprint(path),
+        "updated_at": result.get("updated_at", ""),
+        "file": str(path),
+    }
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        state_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+    except OSError as exc:
+        print(f"[PUBLISH STATE NOT SAVED] {exc}", flush=True)
+
+
+def last_published(content_url: str) -> dict | None:
+    import json
+
+    try:
+        return json.loads(_published_state_path().read_text(encoding="utf-8")).get(content_url)
+    except (OSError, ValueError):
+        return None
+
+
+def is_archive_path(project_path: str) -> bool:
+    """True for an Archive project or any project inside one."""
+    return any("archive" in part.strip().lower() for part in str(project_path or "").split(" / "))
+
+
 class TableauServerPublisher:
     """Signs in once and overwrites workbooks in their current project.
 
@@ -594,12 +700,46 @@ class TableauServerPublisher:
             )
         return found[0]
 
+    def _projects(self) -> dict:
+        if getattr(self, "_project_cache", None) is None:
+            self._project_cache = {p.id: p for p in self._tsc.Pager(self.server.projects)}
+        return self._project_cache
+
+    def project_path(self, project_id) -> str:
+        """The project with its parents, e.g. "Financial Services / Archive"."""
+        projects = self._projects()
+        names, seen = [], set()
+        while project_id and project_id in projects and project_id not in seen:
+            seen.add(project_id)
+            names.append(projects[project_id].name)
+            project_id = getattr(projects[project_id], "parent_id", None)
+        return " / ".join(reversed(names))
+
+    def in_archive(self, project_id) -> bool:
+        return is_archive_path(self.project_path(project_id))
+
+    def refuse_archive(self, project_id, workbook_name: str, path=None) -> None:
+        """Never publish into an Archive project (or a project inside one)."""
+        if not self.in_archive(project_id):
+            return
+        from shared.friendly_errors import PlainLanguageError
+
+        file = f"{Path(path).name} points to" if path else "The target is"
+        raise PlainLanguageError(
+            f'{file} "{workbook_name}" in the archive project "{self.project_path(project_id)}" '
+            "on Tableau Server, so it was not published: the app never publishes into an "
+            "Archive project. On Update Workbook Filters > One workbook, fill in Replace on "
+            "server with the live project and workbook name to point this file at the right "
+            "server workbook."
+        )
+
     def project_id(self, project_name: str):
-        """The ID of the project with this name (case and spaces ignored), or None."""
-        TSC = self._tsc
+        """The ID of the live project with this name (case and spaces ignored), or None.
+
+        A project inside an Archive project is never chosen."""
         wanted = _key(project_name)
-        for project in TSC.Pager(self.server.projects):
-            if _key(project.name) == wanted:
+        for project in self._projects().values():
+            if _key(project.name) == wanted and not self.in_archive(project.id):
                 return project.id
         return None
 
@@ -619,8 +759,8 @@ class TableauServerPublisher:
         options.filter.add(
             TSC.Filter(TSC.RequestOptions.Field.Name, TSC.RequestOptions.Operator.Equals, name)
         )
-        found = [w for w in TSC.Pager(self.server.workbooks, options)
-                 if _key(w.project_name) == _key(project_name)]
+        live = self.project_id(project_name)
+        found = [w for w in TSC.Pager(self.server.workbooks, options) if w.project_id == live]
         if len(found) > 1:
             raise PlainLanguageError(
                 f'{len(found)} workbooks called "{name}" are in project "{project_name}".'
@@ -639,20 +779,33 @@ class TableauServerPublisher:
                 show_tabs: bool | None = None) -> dict:
         TSC = self._tsc
         existing = existing or self.find(content_url)
+        self.refuse_archive(existing.project_id, existing.name, path)
         item = TSC.WorkbookItem(
             project_id=existing.project_id,
             name=existing.name,
             show_tabs=existing.show_tabs if show_tabs is None else show_tabs,
         )
         published = self.server.workbooks.publish(item, str(path), TSC.Server.PublishMode.Overwrite)
-        return self._result(published, existing.project_name)
+        result = self._result(published, existing.project_name)
+        remember_published(path, result)
+        return result
 
     def publish_new(self, path, project_name: str, name: str, *, show_tabs: bool = True) -> dict:
         TSC = self._tsc
         project_id = self.project_id(project_name)
+        if project_id is None:
+            from shared.friendly_errors import PlainLanguageError
+
+            raise PlainLanguageError(
+                f'There is no live project called "{project_name}" on Tableau Server that you can '
+                "see (projects inside Archive are never used)."
+            )
+        self.refuse_archive(project_id, name, path)
         item = TSC.WorkbookItem(project_id=project_id, name=name, show_tabs=show_tabs)
         published = self.server.workbooks.publish(item, str(path), TSC.Server.PublishMode.CreateNew)
-        return self._result(published, project_name)
+        result = self._result(published, project_name)
+        remember_published(path, result)
+        return result
 
     @staticmethod
     def _result(published, project_name) -> dict:

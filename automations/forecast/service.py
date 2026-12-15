@@ -511,6 +511,8 @@ def _populate_monthly_forecast_from_tableau(
     categories: list[str] | None = None,
     tableau_forecast_type: str | None = None,
     workbooks: list[str] | None = None,
+    tableau_source: str = "Tableau Desktop",
+    credentials: dict | None = None,
 ) -> dict:
     """
     Step 2 for one category (OPEX, Direct Cost, Revenue, Other) or all.
@@ -540,7 +542,9 @@ def _populate_monthly_forecast_from_tableau(
     tab_problems = consolidated_tab_problems(tableau_workbook_path, worksheet_names)
     worksheet_names = [name for name in worksheet_names if name not in tab_problems]
 
-    _make_sure_tableau_is_open(tableau_workbook_path)
+    from_server = tableau_source == "Tableau Server"
+    if not from_server:
+        _make_sure_tableau_is_open(tableau_workbook_path)
 
     # Everything Step 2 produces besides the workbooks goes to the month's
     # Forecast Validation folder, never the Forecast Output Folder (that one
@@ -558,28 +562,48 @@ def _populate_monthly_forecast_from_tableau(
     raw_folder = validation_folder / "Tableau Raw Copies"
     extract_folder = validation_folder / "Tableau Extracts"
 
-    extracts, extract_errors = (
-        extract_forecast_worksheets(
-            tableau_workbook_path=tableau_workbook_path,
-            worksheet_names=worksheet_names,
-            raw_output_folder=raw_folder,
-        )
-        if worksheet_names
-        else ({}, {})
-    )
+    reader = None
+    published_for_period = False
+    if from_server and worksheet_names:
+        from .server_tabs import extract_worksheets_from_server, open_reader
+
+        # The file holds the period (Step 1 set it); the server shows it once
+        # the file is published. An unchanged file is not published again.
+        reader = open_reader(tableau_workbook_path, credentials, raw_output_folder=raw_folder)
+
+        def extract(names):
+            return extract_worksheets_from_server(reader, tableau_workbook_path, names)
+    else:
+        def extract(names):
+            return extract_forecast_worksheets(
+                tableau_workbook_path=tableau_workbook_path,
+                worksheet_names=names,
+                raw_output_folder=raw_folder,
+            )
+
+    try:
+        if reader is not None:
+            published_for_period = reader.make_current(tableau_workbook_path)
+        extracts, extract_errors = extract(worksheet_names) if worksheet_names else ({}, {})
+    except Exception:
+        if reader is not None:
+            reader.close()
+        raise
 
     # A tab that failed to copy is tried once more, after the others.
     retried_tabs = set()
     if extract_errors:
         print(f"Trying {len(extract_errors)} Tableau tab(s) again: {', '.join(extract_errors)}")
-        again, still_failing = extract_forecast_worksheets(
-            tableau_workbook_path=tableau_workbook_path,
-            worksheet_names=list(extract_errors),
-            raw_output_folder=raw_folder,
-        )
+        try:
+            again, still_failing = extract(list(extract_errors))
+        finally:
+            if reader is not None:
+                reader.close()
         extracts.update(again)
         retried_tabs.update(again)
         extract_errors = {name: still_failing.get(name, error) for name, error in extract_errors.items() if name not in again}
+    elif reader is not None:
+        reader.close()
 
     # One extract file per category, so running Revenue never overwrites the
     # OPEX extract.
@@ -656,6 +680,8 @@ def _populate_monthly_forecast_from_tableau(
         "workbooks_updated": len({item["workbook"] for item in passed}),
         "check_manually": [item for item in passed if item["check_manually"]],
         "worksheets_updated": len(passed),
+        "tableau_source": tableau_source,
+        "published_for_period": published_for_period,
     }
 
 
@@ -669,6 +695,8 @@ def validate_monthly_forecast(
     categories: list[str] | None = None,
     tableau_forecast_type: str | None = None,
     workbooks: list[str] | None = None,
+    tableau_source: str = "Tableau Desktop",
+    credentials: dict | None = None,
 ) -> dict:
     """Step 3 for one category (OPEX, Direct Cost, Revenue, Other) or all.
 
@@ -706,6 +734,8 @@ def validate_monthly_forecast(
         forecast_start=period["forecast_start"],
         forecast_type=period["forecast_type"],
         raw_output_folder=validation_output_folder / "Tableau Raw Copies" / "Step 3",
+        tableau_source=tableau_source,
+        credentials=credentials,
     )
 
     from datetime import datetime as _dt
@@ -759,6 +789,8 @@ def populate_monthly_forecast_from_tableau(
     categories: list[str] | None = None,
     tableau_forecast_type: str | None = None,
     workbooks: list[str] | None = None,
+    tableau_source: str = "Tableau Desktop",
+    credentials: dict | None = None,
 ) -> dict:
     """Step 2, with a run log saved in the month's Forecast Validation\\Logs folder."""
     import logging
@@ -799,6 +831,8 @@ def populate_monthly_forecast_from_tableau(
             categories=categories,
             tableau_forecast_type=tableau_forecast_type,
             workbooks=workbooks,
+            tableau_source=tableau_source,
+            credentials=credentials,
         )
         logging.getLogger("step2").info(
             "%s: %s sheets updated, %s not updated",

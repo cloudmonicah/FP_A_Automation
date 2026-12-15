@@ -71,6 +71,23 @@ with the permissions of the person signed in, and the server records who publish
 Sign-in happens before any file is changed: if it fails, the workbook is left as it was.
 Logs are in the app's log folder under `Workbook Updates`.
 
+### Reading tabs from Tableau Server (Monthly Forecast, Steps 2 and 3)
+
+On the Monthly Forecast page, **Read tabs from** chooses where Steps 2 and 3
+get the Tableau tabs:
+
+- **Tableau Desktop** (the original way, and the fallback when the server is
+  down): each `.twb` is opened in Tableau Desktop and its tab copied.
+- **Tableau Server**: the period is set in the `.twb` as before, the file is
+  published over its server workbook, and the tab is downloaded from the
+  server. Tableau Desktop is not opened. A file is published only when it
+  changed since the app last published it (or someone else published that
+  workbook since), so running a step twice publishes nothing the second time.
+  Each person signs in as themselves, once while the app is open.
+
+A workbook must be linked to its server workbook (published once, see above),
+and its tabs must not be hidden: hidden tabs are not on the server.
+
 ## Run the app
 
 ```powershell

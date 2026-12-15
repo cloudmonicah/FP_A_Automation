@@ -40,7 +40,7 @@ MONTH_LOOKUP = {
 }
 
 
-from ui.common import confirm_close_tableau, get_attention
+from ui.common import confirm_close_tableau, get_attention, tableau_sign_in
 from ui.forecast_messages import status_tiles, step2_message, step3_message
 
 log = logging.getLogger(__name__)
@@ -80,6 +80,12 @@ class ForecastRefreshView(tb.Frame):
         self.action_required_var = tb.StringVar(value="0")
         self.output_var = tb.StringVar(value="Not created yet")
         self.validation_output_var = tb.StringVar()
+        from automations.forecast.server_tabs import SOURCES
+        from shared import settings as _settings
+
+        saved_source = _settings.get("forecast_tab_source")
+        self.tab_source_var = tb.StringVar(value=saved_source if saved_source in SOURCES else SOURCES[0])
+        self._server_credentials = None  # this window only; never saved
 
         self._build_view()
         self._update_period_summary()
@@ -242,6 +248,24 @@ class ForecastRefreshView(tb.Frame):
             command=self._start_prepare,
         )
         self.prepare_button.pack(fill="x", ipady=2)
+
+        # Where Steps 2 and 3 read the Tableau tabs. Desktop stays as the
+        # fallback for when the server is down.
+        source = tb.Frame(panel)
+        source.pack(fill="x", pady=(8, 0))
+        tb.Label(source, text="Read tabs from:", font=("Segoe UI", 9, "bold")).pack(side="left")
+        from automations.forecast.server_tabs import SOURCES
+
+        for text in SOURCES:
+            tb.Radiobutton(
+                source, text=text, value=text, variable=self.tab_source_var,
+                command=self._tab_source_changed,
+            ).pack(side="left", padx=(10, 0))
+        self.tab_source_hint_var = tb.StringVar()
+        tb.Label(
+            source, textvariable=self.tab_source_hint_var, bootstyle="secondary", font=("Segoe UI", 8)
+        ).pack(side="left", padx=(12, 0))
+        self._tab_source_changed(save=False)
 
         tabs = tb.Notebook(panel)
         tabs.pack(fill="x", pady=(10, 0))
@@ -776,6 +800,36 @@ class ForecastRefreshView(tb.Frame):
     # STEP 1 - CREATE + PREPARE TABLEAU
     # =========================================================
 
+    def _from_server(self) -> bool:
+        from automations.forecast.server_tabs import SERVER
+
+        return self.tab_source_var.get() == SERVER
+
+    def _tab_source_changed(self, save: bool = True) -> None:
+        self.tab_source_hint_var.set(
+            "publishes each workbook's period, then downloads its tabs (no Tableau Desktop)"
+            if self._from_server()
+            else "opens each workbook in Tableau Desktop and copies its tabs"
+        )
+        if save:
+            try:
+                from shared import settings
+
+                settings.save_user_settings({"forecast_tab_source": self.tab_source_var.get()})
+            except Exception:
+                log.exception("Could not save the tab source")
+
+    def _server_sign_in(self) -> dict | None:
+        """Sign-in details for reading from the server: asked once while this
+        window is open, kept in memory only. None when the person cancels."""
+        if self._server_credentials is None:
+            self._server_credentials = tableau_sign_in(self, "Sign in and continue")
+        return self._server_credentials
+
+    def _forget_sign_in_if_refused(self, error: Exception) -> None:
+        if "sign-in" in str(error).lower() or "sign in" in str(error).lower():
+            self._server_credentials = None
+
     def _start_prepare(self) -> None:
         if not self._validate_inputs():
             return
@@ -973,8 +1027,14 @@ class ForecastRefreshView(tb.Frame):
             "Update Workbooks from Tableau",
             (
                 f"Update {what}?\n\n"
-                "The app copies what the Tableau workbook from Step 1 shows "
-                "(it is opened again if it was closed). Nothing in it is changed.\n\n"
+                + (
+                    "The app reads the tabs from Tableau Server. If the Tableau workbook "
+                    "from Step 1 changed since the app last published it, it is published "
+                    "first so the server shows this period.\n\n"
+                    if self._from_server() else
+                    "The app copies what the Tableau workbook from Step 1 shows "
+                    "(it is opened again if it was closed). Nothing in it is changed.\n\n"
+                ) +
                 f"Tableau: Forecast Start {period['forecast_start']:%m/%d/%Y}, "
                 f"Forecast Type filter {period['tableau_forecast_type']}\n\n"
                 "Continue?"
@@ -983,12 +1043,17 @@ class ForecastRefreshView(tb.Frame):
         )
         if not confirmed:
             return
+        credentials = self._server_sign_in() if self._from_server() else None
+        if self._from_server() and credentials is None:
+            return
 
         # Read everything on the UI thread; the worker must not touch Tk.
         inputs = {
             "period": period,
             "category": category,
             "workbooks": workbooks,
+            "tableau_source": self.tab_source_var.get(),
+            "credentials": credentials,
             "output_folder": self.output_folder_var.get().strip(),
             "tableau_workbook": self.tableau_workbook_var.get().strip(),
         }
@@ -1022,6 +1087,8 @@ class ForecastRefreshView(tb.Frame):
                 categories=[inputs["category"]],
                 tableau_forecast_type=period["tableau_forecast_type"],
                 workbooks=inputs.get("workbooks"),
+                tableau_source=inputs["tableau_source"],
+                credentials=inputs["credentials"],
             )
             self.after(0, lambda r=result, c=inputs["category"]: self._population_complete(c, r))
         except Exception as exc:
@@ -1029,6 +1096,7 @@ class ForecastRefreshView(tb.Frame):
             self.after(0, lambda e=exc, c=inputs["category"]: self._population_failed(c, e))
 
     def _population_failed(self, category: str, error: Exception) -> None:
+        self._forget_sign_in_if_refused(error)
         self._step_status(self.category_status_vars, category).set("Step 2 stopped - see message")
         self._single_run = None
         self._process_failed(error)
@@ -1082,15 +1150,27 @@ class ForecastRefreshView(tb.Frame):
                 + f"Forecast Start: {period['forecast_start']:%m/%d/%Y}\n"
                 f"Forecast Type: {period['tableau_forecast_type']} (same as the consolidated "
                 "workbook)\n\n"
-                "Each individual Tableau workbook is set to this period and saved, then "
-                "opened, and its total is compared to the sheet's Grand Total "
+                + (
+                    "Each individual Tableau workbook is set to this period and saved, "
+                    "published to Tableau Server if it changed, and its tab downloaded from "
+                    "the server"
+                    if self._from_server() else
+                    "Each individual Tableau workbook is set to this period and saved, then "
+                    "opened"
+                )
+                + ", and its total is compared to the sheet's Grand Total "
                 "(within $1,000). The month's report keeps the other categories' results."
             ),
             parent=self.winfo_toplevel(),
         )
         if not confirmed:
             return
-        if not confirm_close_tableau(self):
+        credentials = None
+        if self._from_server():
+            credentials = self._server_sign_in()
+            if credentials is None:
+                return
+        elif not confirm_close_tableau(self):
             return
 
         # Read everything on the UI thread; the worker must not touch Tk.
@@ -1099,6 +1179,8 @@ class ForecastRefreshView(tb.Frame):
             "category": category,
             "workbooks": [workbook] if workbook else None,
             "output_folder": self.output_folder_var.get().strip(),
+            "tableau_source": self.tab_source_var.get(),
+            "credentials": credentials,
         }
 
         self._single_run = workbook
@@ -1130,6 +1212,8 @@ class ForecastRefreshView(tb.Frame):
                 categories=[category],
                 tableau_forecast_type=period["tableau_forecast_type"],
                 workbooks=inputs.get("workbooks"),
+                tableau_source=inputs["tableau_source"],
+                credentials=inputs["credentials"],
             )
             self.after(0, lambda r=result, c=category: self._validation_complete(c, r))
         except Exception as exc:
@@ -1137,6 +1221,7 @@ class ForecastRefreshView(tb.Frame):
             self.after(0, lambda e=exc, c=category: self._validation_failed(c, e))
 
     def _validation_failed(self, category: str, error: Exception) -> None:
+        self._forget_sign_in_if_refused(error)
         self._step_status(self.validation_status_vars, category).set("Step 3 stopped - see message")
         self._single_run = None
         self._process_failed(error)

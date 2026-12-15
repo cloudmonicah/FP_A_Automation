@@ -17,7 +17,21 @@ class FakePublisher:
         self.closed = False
         FakePublisher.instances.append(self)
 
+    archive = False  # True: the file's server workbook is in an Archive project
+
+    def find(self, content_url):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(content_url=content_url, name="Legal", project_id="p1")
+
+    def refuse_archive(self, project_id, name, path=None):
+        if self.archive:
+            from shared.friendly_errors import PlainLanguageError
+
+            raise PlainLanguageError(f"{name} is in an archive project")
+
     def publish(self, path, content_url=None, *, existing=None, show_tabs=None):
+        content_url = content_url or getattr(existing, "content_url", None)
         self.published.append((path.name, content_url, path.read_text(encoding="utf-8")))
         self.show_tabs = show_tabs
         return {"project": "Finance", "name": "Legal", "webpage_url": "http://server/legal",
@@ -346,3 +360,91 @@ def test_several_monthly_forecasts_are_narrowed_to_one(tmp_path):
                                      forecast_type="FY27 Forecast_112026")
     assert pub.read_workbook_period(path)["forecast_types"] == ["FY27 Forecast_112026"]
     assert "Non Forecast" in path.read_text(encoding="utf-8")
+
+
+def test_a_file_pointing_into_archive_is_not_changed_or_published(tmp_path):
+    import pytest
+
+    FakePublisher.instances.clear()
+    path = _twb(tmp_path)
+    before = path.read_text(encoding="utf-8")
+    FakePublisher.archive = True
+    try:
+        with pytest.raises(Exception, match="archive"):
+            pub.update_one_workbook(
+                path, forecast_start=date(2026, 11, 1), forecast_type="FY27 Forecast_102026",
+                publish=True, username="me", password="pw", publisher_factory=FakePublisher,
+            )
+    finally:
+        FakePublisher.archive = False
+    assert path.read_text(encoding="utf-8") == before
+    assert FakePublisher.instances[0].published == [] and FakePublisher.instances[0].closed
+
+
+def _real_publisher(projects, workbooks=()):
+    """A TableauServerPublisher with a fake server: projects are (id, name, parent_id)."""
+    from types import SimpleNamespace
+
+    publisher = pub.TableauServerPublisher.__new__(pub.TableauServerPublisher)
+    published = []
+
+    class Pager(list):
+        def __init__(self, endpoint, options=None):
+            super().__init__(endpoint.items)
+
+    class Workbooks:
+        items = list(workbooks)
+
+        def publish(self, item, path, mode):
+            published.append((item.project_id, item.name))
+            return SimpleNamespace(name=item.name, content_url="x", updated_at="", webpage_url="")
+
+    tsc = SimpleNamespace(
+        Pager=Pager,
+        WorkbookItem=lambda project_id, name, show_tabs: SimpleNamespace(project_id=project_id, name=name),
+        Server=SimpleNamespace(PublishMode=SimpleNamespace(Overwrite="o", CreateNew="n")),
+        RequestOptions=lambda pagesize=None: SimpleNamespace(filter=SimpleNamespace(add=lambda f: None)),
+        Filter=lambda *a: None,
+    )
+    tsc.RequestOptions.Field = SimpleNamespace(Name="name")
+    tsc.RequestOptions.Operator = SimpleNamespace(Equals="eq")
+    publisher._tsc = tsc
+    publisher.server = SimpleNamespace(
+        projects=SimpleNamespace(items=[SimpleNamespace(id=i, name=n, parent_id=p) for i, n, p in projects]),
+        workbooks=Workbooks(),
+    )
+    return publisher, published
+
+
+def test_server_never_publishes_into_an_archive_project(tmp_path, monkeypatch):
+    import pytest
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pub, "_published_state_path", lambda: tmp_path / "state.json")
+    projects = [("fs", "Financial Services", None), ("arc", "Archive", "fs"),
+                ("old", "OPEX", "arc"), ("live", "OPEX", None)]
+    publisher, published = _real_publisher(projects)
+    assert publisher.project_path("old") == "Financial Services / Archive / OPEX"
+    assert publisher.project_id("OPEX") == "live"          # the archived OPEX is never chosen
+
+    path = _twb(tmp_path)
+    archived = SimpleNamespace(project_id="old", name="Consumer Marketing", project_name="OPEX", show_tabs=True)
+    with pytest.raises(Exception, match="never publishes into an Archive"):
+        publisher.publish(path, existing=archived)
+    with pytest.raises(Exception, match="no live project"):
+        publisher.publish_new(path, "Archive", "X")
+    live = SimpleNamespace(project_id="live", name="Consumer Marketing", project_name="OPEX", show_tabs=True)
+    publisher.publish(path, existing=live)
+    assert published == [("live", "Consumer Marketing")]
+
+
+def test_name_lookup_ignores_workbooks_in_archive(tmp_path):
+    from types import SimpleNamespace
+
+    projects = [("arc", "Archive", None), ("old", "OPEX", "arc"), ("live", "OPEX", None)]
+    in_archive = SimpleNamespace(name="Legal", project_id="old", project_name="OPEX")
+    live = SimpleNamespace(name="Legal", project_id="live", project_name="OPEX")
+    publisher, _ = _real_publisher(projects, [in_archive])
+    assert publisher.find_by_name("OPEX", "Legal") is None
+    publisher, _ = _real_publisher(projects, [in_archive, live])
+    assert publisher.find_by_name("OPEX", "Legal") is live

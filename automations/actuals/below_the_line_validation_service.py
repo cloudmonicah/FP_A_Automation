@@ -59,15 +59,21 @@ BELOW_THE_LINE_MAPPINGS = {
             "types": ["LOSS / GAIN ON ASSET DISPOSAL"],
         },
     ],
+    # CBL ``statement`` names are row labels on the statement's Data tab
+    # (column C), not the Statement of Earnings: that tab's month column adds
+    # ROU depreciation into Amortization while its YTD column adds it into
+    # Depreciation, so it can't be checked consistently.
     "CBL": [
         {
+            # ROU depreciation sits with Depreciation, as in Tableau
+            # (LEASE ASSET DEPRECIATION).
             "line": "Depreciation",
-            "statement": ["Depreciation"],
+            "statement": ["Depreciation expense", "Depreciation expense - ROU"],
             "types": ["DEPRECIATION", "LEASE ASSET DEPRECIATION"],
         },
         {
             "line": "Amortization",
-            "statement": ["Amortization"],
+            "statement": ["Amortization expense"],
             "types": ["AMORTISATION"],
         },
         {
@@ -78,7 +84,7 @@ BELOW_THE_LINE_MAPPINGS = {
         {
             "line": "Interest (income) - Other and Aliv",
             "statement": [
-                "Interest (income) expense- Other",
+                "Interest (income)- Other",
                 "Interest (income) - Aliv",
             ],
             # Statement "Interest (income) expense- Other" + "Interest (income) - Aliv"
@@ -98,7 +104,7 @@ BELOW_THE_LINE_MAPPINGS = {
         },
         {
             "line": "Interest expense (IFRS 16)",
-            "statement": ["Interest expense (IFRS 16)"],
+            "statement": ["Interest expense"],
             "types": ["INTEREST EXPENSE"],
         },
     ],
@@ -154,33 +160,68 @@ def read_aliv_statement(path, closed_period) -> dict:
     return result
 
 
-def read_cbl_statement(path, closed_period) -> dict:
-    """{"MONTH": {line: value}, "YTD": {...}} from the CBL Statement of Earnings.
+CBL_DATA_TAB = "Data"
+CBL_SECTION_START = "OTHER (INCOME) AND EXPENSES"
+CBL_SECTION_END = "NET EARNINGS (LOSS) FOR THE PERIOD"
+CBL_FIRST_MONTH_COL = 4  # D = Jul
+CBL_LAST_MONTH_COL = 15  # O = Jun
 
-    Column D is the current-month actual and column P the year-to-date actual
-    (the same columns the Direct Cost reader checks)."""
+
+def read_cbl_statement(path, closed_period) -> dict:
+    """{"MONTH": {line: value}, "YTD": {...}} from the CBL statement's Data tab.
+
+    Row labels are in column C; months run Jul-Jun across D:O with their dates
+    in row 3. MONTH is the closed month's column; YTD adds Jul through the
+    closed month. Only rows between "Other (Income) and expenses" and
+    "Net earnings (loss) for the period" are read, so a label such as
+    "Interest expense" can't be picked up from another section."""
     report = load_workbook(Path(path), read_only=True, data_only=True)
     try:
-        sheet = report["Statement of Earnings"]
-        period = sheet["D3"].value
-        if not isinstance(period, (date, datetime)) or (period.year, period.month) != (
-            closed_period.year,
-            closed_period.month,
-        ):
+        if CBL_DATA_TAB not in report.sheetnames:
+            raise ValueError(f'CBL statement has no "{CBL_DATA_TAB}" tab.')
+        rows = list(report[CBL_DATA_TAB].iter_rows(values_only=True))
+
+        def cell(row, col):  # 1-based column
+            return row[col - 1] if len(row) >= col else None
+
+        # The statement's own closed month: the "Current Month" column (S on
+        # the real file) has that heading in row 3 and the month's date in
+        # row 5. Every month column D:O exists all year, so without this a
+        # November statement would quietly answer for September.
+        header = rows[2] if len(rows) > 2 else ()
+        dates = rows[4] if len(rows) > 4 else ()
+        statement_month = next(
+            (
+                cell(dates, col)
+                for col in range(CBL_LAST_MONTH_COL + 1, len(header) + 1)
+                if canonical(cell(header, col)) == "CURRENT MONTH"
+            ),
+            None,
+        )
+        if not isinstance(statement_month, (date, datetime)) or (
+            statement_month.year,
+            statement_month.month,
+        ) != (closed_period.year, closed_period.month):
             raise ValueError(
-                "CBL Statement of Earnings period does not match the selected closed month."
+                "CBL statement period does not match the selected closed month "
+                f"(Data tab Current Month is {statement_month!r}, expected {closed_period:%B %Y})."
             )
-        headers = {
-            "D6": "CURRENT MONTH",
-            "D8": "ACTUAL",
-            "P6": "YEAR TO DATE",
-            "P8": "ACTUAL",
-        }
-        for cell, expected in headers.items():
-            if canonical(sheet[cell].value) != expected:
-                raise ValueError(
-                    f"CBL Statement of Earnings {cell} should read {expected.title()}."
-                )
+
+        month_col = None
+        for col in range(CBL_FIRST_MONTH_COL, CBL_LAST_MONTH_COL + 1):
+            value = cell(header, col)
+            if isinstance(value, (date, datetime)) and (value.year, value.month) == (
+                closed_period.year,
+                closed_period.month,
+            ):
+                month_col = col
+                break
+        if month_col is None:
+            raise ValueError(
+                "CBL statement Data tab period does not match the selected closed month "
+                f"({closed_period:%B %Y} not found in row 3, columns D:O)."
+            )
+
         wanted = {
             canonical(name): name
             for entry in BELOW_THE_LINE_MAPPINGS["CBL"]
@@ -188,18 +229,34 @@ def read_cbl_statement(path, closed_period) -> dict:
         }
         result = {"MONTH": {}, "YTD": {}}
         seen = set()
-        for row in sheet.iter_rows(values_only=True):
-            key = canonical(row[1] if len(row) > 1 else None)
+        in_section = False
+        for row in rows:
+            heading = canonical(cell(row, 2))
+            if heading == CBL_SECTION_START:
+                in_section = True
+                continue
+            if heading == CBL_SECTION_END:
+                break
+            if not in_section:
+                continue
+            key = canonical(cell(row, 3))
             if key not in wanted:
                 continue
             if key in seen:
                 raise ValueError(f"CBL statement line appears twice: {wanted[key]}")
             seen.add(key)
-            month = _number(row[3] if len(row) > 3 else None)
-            ytd = _number(row[15] if len(row) > 15 else None)
             name = wanted[key]
+            month = _number(cell(row, month_col))
+            ytd = sum(
+                _number(cell(row, col)) or 0.0
+                for col in range(CBL_FIRST_MONTH_COL, month_col + 1)
+            )
             result["MONTH"][name] = 0.0 if month is None else month
-            result["YTD"][name] = 0.0 if ytd is None else ytd
+            result["YTD"][name] = ytd
+        if not in_section:
+            raise ValueError(
+                'CBL statement Data tab has no "Other (Income) and expenses" section in column B.'
+            )
         return result
     finally:
         report.close()

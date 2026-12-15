@@ -17,13 +17,15 @@ ALIV_STATEMENT = {
     "Interest and fees expense": (2017.78404, 8078.52919),
     "Loss/Gain on Asset Disposal": (0, 0),
 }
+# CBL statement rows as labelled on the statement's Data tab (column C).
 CBL_STATEMENT = {
-    "Depreciation": (3523.57612, 13973.77448),
-    "Amortization": (72.408, 289.632),
+    "Depreciation expense": (3523.57612, 13973.77448),
+    "Depreciation expense - ROU": (0, 0),
+    "Amortization expense": (72.408, 289.632),
     "(Gain) Loss on disposal of asset": (-8.78874, -53.38874),
-    "Interest (income) expense- Other": (-26.81386, -428.66226),
+    "Interest (income)- Other": (-26.81386, -428.66226),
     "Interest (income) - Aliv": (-404.24196, -1685.71696),
-    "Interest expense (IFRS 16)": (201.61156, 843.33197),
+    "Interest expense": (201.61156, 843.33197),
 }
 
 
@@ -96,27 +98,66 @@ def _aliv_fs(path):
     return path
 
 
-def _cbl_fs(path):
+def _cbl_fs(path, statement=None, month=10, soe_amortization=None):
+    """A CBL statement shaped like the real one: Data tab, labels in C, months
+    Jul..Jun in D:O (dates in row 3). The closed month's value goes in its own
+    column and the rest of the YTD in July, so YTD = sum Jul..closed month."""
+    statement = statement or CBL_STATEMENT
     wb = Workbook()
-    ws = wb.active
-    ws.title = "Statement of Earnings"
-    ws["D3"] = datetime(2026, 10, 31)
-    ws["D6"] = "Current Month"
-    ws["D8"] = "Actual"
-    ws["P6"] = "Year-to-date"
-    ws["P8"] = "Actual"
-    for i, (label, (month, ytd)) in enumerate(CBL_STATEMENT.items(), 50):
-        ws[f"B{i}"] = label
-        ws[f"D{i}"] = month
-        ws[f"P{i}"] = ytd
+    soe = wb.active
+    soe.title = "Statement of Earnings"
+    # A misleading Statement of Earnings value the reader must ignore.
+    soe["B51"] = "Amortization"
+    soe["D51"] = soe_amortization
+    ws = wb.create_sheet("Data")
+    for i, col in enumerate("DEFGHIJKLMNO"):
+        m = 7 + i
+        ws[f"{col}3"] = datetime(2026 + (m > 12), (m - 1) % 12 + 1, 1)
+    month_col = "DEFGHIJKLMNO"[(month - 7) % 12]
+    ws["S3"] = "Current Month "
+    ws["S5"] = datetime(2026 + (month < 7), month, 1)
+    # Same label outside the section: must not be read.
+    ws["C60"] = "Interest expense"
+    ws["D60"] = 999999
+    ws["B94"] = "Other (Income) and expenses"
+    for i, (label, (value, ytd)) in enumerate(statement.items(), 95):
+        ws[f"C{i}"] = label
+        ws[f"{month_col}{i}"] = value
+        if month_col != "D":
+            ws[f"D{i}"] = ytd - value
+    ws["B107"] = "Net earnings (loss) for the period"
+    ws["C110"] = "Interest expense"
+    ws["D110"] = 999999
     wb.save(path)
     return path
 
 
-def test_cbl_statement_lines_are_read_from_statement_of_earnings(tmp_path):
+def test_cbl_statement_lines_are_read_from_data_tab(tmp_path):
     values = btl.read_cbl_statement(_cbl_fs(tmp_path / "cbl.xlsx"), OCT)
     assert values["MONTH"]["Interest (income) - Aliv"] == pytest.approx(-404.24196)
-    assert values["YTD"]["Depreciation"] == pytest.approx(13973.77448)
+    assert values["YTD"]["Depreciation expense"] == pytest.approx(13973.77448)
+    # The section bounds keep the out-of-section "Interest expense" rows out.
+    assert values["MONTH"]["Interest expense"] == pytest.approx(201.61156)
+
+
+def test_cbl_november_rou_goes_to_depreciation_not_amortization(tmp_path):
+    # November 2026: the Statement of Earnings showed Amortization 157
+    # (72 amortization + 85 ROU). The Data tab rows put ROU with Depreciation.
+    nov = {
+        **CBL_STATEMENT,
+        "Depreciation expense": (3330.90105, 16690.09434),
+        "Depreciation expense - ROU": (84.92566, 699.50685),
+        "Amortization expense": (72.408, 362.04),
+    }
+    path = _cbl_fs(tmp_path / "cbl.xlsx", nov, month=11, soe_amortization=157.33366)
+    values = btl.read_cbl_statement(path, date(2026, 11, 1))
+    tableau = {"DEPRECIATION": 3_330_901, "LEASE ASSET DEPRECIATION": 83_700, "AMORTISATION": 72_408}
+    by_line = {i["line"]: i for i in btl.compare_company("CBL", values["MONTH"], tableau)}
+    assert by_line["Depreciation"]["fs"] == 3416
+    assert by_line["Depreciation"]["status"] == "PASS"
+    assert by_line["Amortization"]["fs"] == 72
+    assert by_line["Amortization"]["status"] == "PASS"
+    assert values["YTD"]["Depreciation expense - ROU"] == pytest.approx(699.50685)
 
 
 def test_cbl_statement_for_another_month_is_refused(tmp_path):
