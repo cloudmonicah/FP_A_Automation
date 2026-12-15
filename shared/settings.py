@@ -48,6 +48,8 @@ DEFAULTS: dict[str, Any] = {
     # Steps 2 and 3 read the Tableau tabs from "Tableau Desktop" (open the
     # .twb and copy) or "Tableau Server" (publish the period, then download).
     "forecast_tab_source": "Tableau Desktop",
+    # The same choice for Actuals Validation.
+    "actuals_tab_source": "Tableau Desktop",
     # Default folders on the Initial Budget Setup page.
     "budget_source_folder": r"E:\Sources\Budgets",
     "budget_output_folder": r"E:\Sources\Forecast",

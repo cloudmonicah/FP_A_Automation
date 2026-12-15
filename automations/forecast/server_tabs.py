@@ -238,6 +238,14 @@ class ServerTabReader:
 
     def read_tab(self, path, tab: str, sequence_number=None) -> list[dict]:
         """The tab's crosstab from the server, as rows like the Desktop copy."""
+        content, name = self.download(path, tab, sequence_number)
+        rows = rows_from_crosstab(content)
+        if not rows:
+            raise PlainLanguageError(f'Tableau Server returned an empty table for "{name}".')
+        return rows
+
+    def download(self, path, tab: str, sequence_number=None) -> tuple[bytes, str]:
+        """The tab's crosstab .xlsx as the server sends it, and the tab's name."""
         from .publish_service import server_details
 
         TSC = self.publisher._tsc
@@ -253,12 +261,9 @@ class ServerTabReader:
                 raw.write_bytes(content)
             except OSError as exc:
                 print(f"[RAW COPY NOT SAVED] {view.name}: {exc}", flush=True)
-        rows = rows_from_crosstab(content)
-        if not rows:
-            raise PlainLanguageError(f'Tableau Server returned an empty table for "{view.name}".')
-        print(f"Tableau Server: {view.name}: {len(rows)} rows in "
+        print(f"Tableau Server: {view.name} downloaded in "
               f"{time.perf_counter() - started:.1f}s", flush=True)
-        return rows
+        return content, view.name
 
 
 def open_reader(path, credentials: dict | None, raw_output_folder=None, publisher_factory=None):

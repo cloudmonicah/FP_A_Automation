@@ -1,3 +1,4 @@
+from automations.actuals import tableau_source
 """Capture selected Revenue TWBs and validate monthly and YTD separately."""
 
 from shared.friendly_errors import explain, friendly
@@ -966,7 +967,7 @@ def run_live_revenue_validation(
                 opener(tableau_workbook_path=str(source))
                 opened = True
                 if wait_seconds:
-                    time.sleep(wait_seconds)
+                    tableau_source.desktop_wait(wait_seconds)
                 for label, tab in targets:
                     sequence += 1
                     print(f"Revenue {basis}: {label} | {tab}", flush=True)
@@ -985,7 +986,7 @@ def run_live_revenue_validation(
                                 flush=True,
                             )
                             _clear_open_menus()
-                            time.sleep(max(wait_seconds, 5))
+                            tableau_source.desktop_wait(max(wait_seconds, 5))
                             text = capture(
                                 worksheet_name=tab, tableau_workbook_path=str(source)
                             )

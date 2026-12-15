@@ -297,16 +297,16 @@ FORECAST_ROUTES = [
         "validation_status": "confirmed",
     },
     {
-            "tableau_worksheet": "CBL ALIV Business (MARKETING)",
-            "workbook": "FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx",
-            "excel_sheet": "Marketing - B2B (CBL)",
-            "individual_tableau_folder": workbook_path("OPEX"),
-            "category": "OPEX",
-            "individual_tableau_workbook": "Group Marketing & Sponsorships_ALL Departments.twb",
-            "individual_tableau_worksheet": "Monthly Forecast",
-            "company_filter": "CBL",
-            "validation_status": "confirmed",
-        },
+        "tableau_worksheet": "CBL ALIV Business (MARKETING)",
+        "workbook": "FY27 OPEX Consumer Marketing & Product Development_Aug Forecast.xlsx",
+        "excel_sheet": "Marketing - B2B (CBL)",
+        "individual_tableau_folder": workbook_path("OPEX"),
+        "category": "OPEX",
+        "individual_tableau_workbook": "Group Marketing & Sponsorships_ALL Departments.twb",
+        "individual_tableau_worksheet": "Monthly Forecast",
+        "company_filter": "CBL",
+        "validation_status": "confirmed",
+    },
     {
         "tableau_worksheet": "CBL Head Office",
         "workbook": "FY27 OPEX CBL Head Office_Aug Forecast.xlsx",
@@ -517,17 +517,23 @@ FORECAST_ROUTES = [
         "company_filter": "ALIV",
         "validation_status": "confirmed",
     },
-    # {
-    #     "tableau_worksheet": "ALIV  SAC COMMISSIONS Monthly Forecast",
-    #     "workbook": "FY27 MOBILE SAC COMMISSIONS_Aug Forecast.xlsx",
-    #     "excel_sheet": "Aliv SAC Commissions",
-    #     "individual_tableau_folder": workbook_path("SAC"),
-    #     "individual_tableau_workbook": "Cable Bahamas Group_SAC.twb",
-    #     "individual_tableau_worksheet": "ALIV SAC Monthly Forecast",
-    #     "company_filter": "ALIV",
-    #     "validation_status": "needs_filter",
-    #     "validation_filter_note": "SAC Commissions",
-    # },
+    {
+        "tableau_worksheet": "ALIV  SAC (CONSUMER) COMMISSIONS Monthly Forecast ",
+        "workbook": "FY27 MOBILE SAC COMMISSIONS_Aug Forecast.xlsx",
+        "excel_sheet": "Aliv SAC Commissions",
+        "individual_tableau_folder": workbook_path("SAC"),
+        "category": "Other",
+        "individual_tableau_workbook": "Cable Bahamas Group_SAC.twb",
+        "individual_tableau_worksheet": "ALIV SAC Monthly Forecast",
+        "company_filter": "ALIV",
+        "validation_status": "confirmed",
+        # The tab shows all ALIV SAC. Commissions is only GL 500105
+        # (GL Account Mapping: DEVICE COMMISSIONS).
+        "individual_include": {
+            "GL Account Mapping": ["DEVICE COMMISSIONS"],
+            "GL Sub Account Description": ["HANDSET STAFF COMMISSIONS CONSUMER"],
+        },
+    },
     # ---------------- REVENUE ----------------
     {
         "tableau_worksheet": "CBL MEDIA REVENUE DETAILS - Monthly Forecast",
@@ -816,6 +822,7 @@ def _workbook_stem(value):
     ):
         value = value.replace(f"_{month} forecast", "")
     return value.strip()
+
 
 from . import individual_selections as _individual_selections  # noqa: E402
 

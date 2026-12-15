@@ -1,3 +1,4 @@
+from automations.actuals import tableau_source
 """Mapped ALIV OPEX monthly/YTD tests, separate from forecast runs."""
 
 from shared.friendly_errors import explain
@@ -776,7 +777,7 @@ def _capture_mapping(
         opened = True
 
         if wait_seconds:
-            time.sleep(wait_seconds)
+            tableau_source.desktop_wait(wait_seconds)
 
         # ONE Tableau capture for MONTH and YTD.
         rows = capture(

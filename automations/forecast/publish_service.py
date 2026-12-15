@@ -420,7 +420,15 @@ def update_one_workbook(
 
 
 # Update Workbook Filters page: one category per workbook folder under workbooks_root.
-WORKBOOK_FOLDERS = ("OPEX", "Direct Cost", "Revenue", "SAC", "Below the Line")
+WORKBOOK_FOLDERS = (
+    "OPEX",
+    "Direct Cost",
+    "Revenue",
+    "SAC",
+    "Below the Line",
+    "Internal Audit",
+    "FY27 Forecast Workbooks",
+)
 
 
 def category_workbooks(categories, root=None) -> dict:

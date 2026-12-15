@@ -165,7 +165,10 @@ def test_category_workbooks_lists_every_twb_in_the_folder(tmp_path):
     assert [p.name for p in found["SAC"]] == ["ALIV Consumer SAC.twb", "Cable Bahamas Group_SAC.twb"]
     assert found["Below the Line"] == []
     assert pub.category_workbooks([], root=tmp_path) == {}
-    assert pub.WORKBOOK_FOLDERS == ("OPEX", "Direct Cost", "Revenue", "SAC", "Below the Line")
+    assert pub.WORKBOOK_FOLDERS == (
+        "OPEX", "Direct Cost", "Revenue", "SAC", "Below the Line",
+        "Internal Audit", "FY27 Forecast Workbooks",
+    )
 
 
 def test_many_save_only_updates_each_file(tmp_path):

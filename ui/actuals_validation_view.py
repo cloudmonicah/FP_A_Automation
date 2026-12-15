@@ -23,7 +23,7 @@ from automations.actuals.opex_validation_service import (
 from automations.actuals.direct_cost_validation_service import (
     run_live_direct_cost_validation,
 )
-from ui.common import confirm_close_tableau, notify_finished
+from ui.common import confirm_close_tableau, notify_finished, tableau_sign_in
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +108,18 @@ class ActualsValidationView(tb.Frame):
 
         self.validation_running = False
         self.opex_failed_only = False
+
+        # Where the runs read the Tableau tabs: Tableau Desktop (open the .twb
+        # and copy) or Tableau Server (publish the period, then download).
+        from automations.actuals.tableau_source import SOURCES
+        from shared import settings as _settings
+
+        saved_source = _settings.get("actuals_tab_source")
+        self.tab_source_var = tb.StringVar(
+            value=saved_source if saved_source in SOURCES else SOURCES[0]
+        )
+        self.tab_source_hint_var = tb.StringVar()
+        self._server_credentials = None  # this window only; never saved
 
         self.overall_validation_status_var = tb.StringVar(value="NOT RUN")
 
@@ -418,8 +430,31 @@ class ActualsValidationView(tb.Frame):
             font=("Segoe UI", 10, "bold"),
         )
         self.overall_validation_status_label.grid(row=8, column=1, sticky="e", pady=6)
+        source = tb.Frame(self)
+        source.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        tb.Label(source, text="Read tabs from:", font=("Segoe UI", 9, "bold")).pack(
+            side="left"
+        )
+        from automations.actuals.tableau_source import SOURCES
+
+        for text in SOURCES:
+            tb.Radiobutton(
+                source,
+                text=text,
+                value=text,
+                variable=self.tab_source_var,
+                command=self._tab_source_changed,
+            ).pack(side="left", padx=(10, 0))
+        tb.Label(
+            source,
+            textvariable=self.tab_source_hint_var,
+            bootstyle="secondary",
+            font=("Segoe UI", 8),
+        ).pack(side="left", padx=(12, 0))
+        self._tab_source_changed(save=False)
+
         actions = tb.Frame(self)
-        actions.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        actions.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         self.run_validation_button = tb.Button(
             actions,
             text="Run OPEX",
@@ -831,6 +866,60 @@ class ActualsValidationView(tb.Frame):
     # START ACTUALS VALIDATION
     # =========================================================
 
+    # =========================================================
+    # TABLEAU DESKTOP / TABLEAU SERVER
+    # =========================================================
+
+    def _from_server(self) -> bool:
+        from automations.actuals.tableau_source import SERVER
+
+        return self.tab_source_var.get() == SERVER
+
+    def _tab_source_changed(self, save: bool = True) -> None:
+        self.tab_source_hint_var.set(
+            "publishes each workbook's period, then downloads its tabs (no Tableau Desktop)"
+            if self._from_server()
+            else "opens each workbook in Tableau Desktop and copies its tabs"
+        )
+        if save:
+            try:
+                from shared import settings
+
+                settings.save_user_settings({"actuals_tab_source": self.tab_source_var.get()})
+            except Exception:
+                log.exception("Could not save the tab source")
+
+    def _ready_to_read_tabs(self):
+        """Before a run: sign in for the server (asked once while this window
+        is open, kept in memory only), or close Tableau Desktop. Returns
+        (source, credentials), or None when the person cancels."""
+        if self._from_server():
+            if self._server_credentials is None:
+                self._server_credentials = tableau_sign_in(self, "Sign in and continue")
+            if self._server_credentials is None:
+                return None
+            return self.tab_source_var.get(), self._server_credentials
+        if not confirm_close_tableau(self):
+            return None
+        return self.tab_source_var.get(), None
+
+    def _forget_sign_in_if_refused(self, error) -> None:
+        text = str(error).lower()
+        if "sign-in" in text or "sign in" in text:
+            self._server_credentials = None
+
+    @staticmethod
+    def _reading_tabs_from(source, credentials, work):
+        """Thread target: run ``work`` with tabs read from ``source``. The
+        choice is held per thread, so it must be set on the worker thread."""
+        from automations.actuals import tableau_source
+
+        def run(*args, **kwargs):
+            with tableau_source.reading_from(source, credentials):
+                return work(*args, **kwargs)
+
+        return run
+
     def _start_actuals_validation(self, category="OPEX", failed_only=False) -> None:
         """Start a validation run. ``failed_only`` (OPEX) retests only the
         lines that did not pass in this month's existing report."""
@@ -972,7 +1061,8 @@ class ActualsValidationView(tb.Frame):
                 ):
                     return
 
-            if not confirm_close_tableau(self):
+            reading = self._ready_to_read_tabs()
+            if reading is None:
                 return
 
             self.validation_running = True
@@ -1008,7 +1098,7 @@ class ActualsValidationView(tb.Frame):
             # -------------------------------------------------
 
             validation_thread = threading.Thread(
-                target=self._run_actuals_validation_worker,
+                target=self._reading_tabs_from(*reading, self._run_actuals_validation_worker),
                 kwargs={
                     "category": category,
                     "closed_period": closed_period,
@@ -1068,7 +1158,8 @@ class ActualsValidationView(tb.Frame):
                 parent=self.winfo_toplevel(),
             ):
                 return
-            if not confirm_close_tableau(self):
+            reading = self._ready_to_read_tabs()
+            if reading is None:
                 return
             from shutil import copy2
             from datetime import datetime
@@ -1093,7 +1184,7 @@ class ActualsValidationView(tb.Frame):
             self.validation_progress_bar.start(10)
             self.validation_month_folder = report.parent
             threading.Thread(
-                target=self._individual_opex_only_worker,
+                target=self._reading_tabs_from(*reading, self._individual_opex_only_worker),
                 kwargs=dict(
                     report=report,
                     aliv=aliv,
@@ -1183,6 +1274,9 @@ class ActualsValidationView(tb.Frame):
                 "Reporting period", friendly(exc), parent=self.winfo_toplevel()
             )
             return
+        reading = self._ready_to_read_tabs()
+        if reading is None:
+            return
         self.validation_running = True
         self.run_revenue_button.configure(state="disabled")
         self.run_validation_button.configure(state="disabled")
@@ -1192,7 +1286,9 @@ class ActualsValidationView(tb.Frame):
             "Capturing consolidated Revenue MONTH and YTD..."
         )
         threading.Thread(
-            target=self._revenue_live_test_worker, args=(source, period), daemon=True
+            target=self._reading_tabs_from(*reading, self._revenue_live_test_worker),
+            args=(source, period),
+            daemon=True,
         ).start()
 
     def _revenue_live_test_worker(self, source, period):
@@ -1233,7 +1329,10 @@ class ActualsValidationView(tb.Frame):
                     )
                     open_tableau_workbook(tableau_workbook_path=str(temporary))
                     opened = True
-                    time.sleep(8)
+                    from automations.actuals import tableau_source
+
+                    if not tableau_source.from_server():
+                        time.sleep(8)
                     data = get_tableau_crosstab_text(
                         worksheet_name=worksheet, tableau_workbook_path=str(temporary)
                     )
@@ -1269,6 +1368,7 @@ class ActualsValidationView(tb.Frame):
         self.run_validation_button.configure(state="normal")
         self.run_direct_cost_button.configure(state="normal")
         if error:
+            self._forget_sign_in_if_refused(error)
             self.revenue_status_var.set("ERROR")
             self.validation_progress_var.set(f"Revenue capture failed: {error}")
             messagebox.showerror(
@@ -1635,6 +1735,7 @@ class ActualsValidationView(tb.Frame):
         Restore the GUI after a validation engine error.
         """
 
+        self._forget_sign_in_if_refused(error_message)
         self.validation_progress_bar.stop()
 
         self.validation_running = False

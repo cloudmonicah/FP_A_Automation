@@ -12,6 +12,7 @@ Actual YTD measure limited to the closed month (MONTH) or July..closed month
 (YTD).
 """
 from __future__ import annotations
+from automations.actuals import tableau_source
 
 import getpass
 import shutil
@@ -731,7 +732,7 @@ def capture_with_reopen(*, capture, opener, closer, tab, workbook, wait_seconds,
         return capture(worksheet_name=tab, tableau_workbook_path=str(workbook))
     except RuntimeError as first_error:
         print(f"{label}: capture failed ({first_error}); retrying.", flush=True)
-    time.sleep(max(wait_seconds, 5) if wait_seconds else 0)
+    tableau_source.desktop_wait(max(wait_seconds, 5) if wait_seconds else 0)
     try:
         return capture(worksheet_name=tab, tableau_workbook_path=str(workbook))
     except RuntimeError as second_error:
@@ -740,10 +741,10 @@ def capture_with_reopen(*, capture, opener, closer, tab, workbook, wait_seconds,
         closer(tableau_workbook_path=str(workbook))
     except Exception as close_exc:
         print(f"{label}: close warning: {close_exc}", flush=True)
-    time.sleep(max(wait_seconds, 5) if wait_seconds else 0)
+    tableau_source.desktop_wait(max(wait_seconds, 5) if wait_seconds else 0)
     opener(tableau_workbook_path=str(workbook))
     if wait_seconds:
-        time.sleep(wait_seconds * 2)
+        tableau_source.desktop_wait(wait_seconds * 2)
     return capture(worksheet_name=tab, tableau_workbook_path=str(workbook))
 
 
@@ -818,7 +819,7 @@ def run_live_below_the_line_validation(
             opener(tableau_workbook_path=str(temporary))
             opened = True
             if wait_seconds:
-                time.sleep(wait_seconds)
+                tableau_source.desktop_wait(wait_seconds)
             text = capture_with_reopen(
                 capture=capture,
                 opener=opener,

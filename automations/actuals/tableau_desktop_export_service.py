@@ -1127,6 +1127,19 @@ def get_tableau_crosstab_rows(
     opened_on_sheet: bool = False,
 ) -> list[dict]:
 
+    from automations.actuals import tableau_source
+
+    if tableau_source.from_server():
+        # "Read tabs from: Tableau Server": publish the prepared copy if it
+        # changed, download the tab, read it like the Desktop copy.
+        text = tableau_source.read_text(
+            tableau_workbook_path, worksheet_name,
+            raw_output_folder=raw_output_folder, sequence_number=sequence_number,
+        )
+        rows = _parse_crosstab_text(text)
+        print(f"Tableau Server rows: {len(rows)}")
+        return rows
+
     # ========================================================
     # STEP 1 - SELECT REQUESTED TABLEAU WORKSHEET
     # ========================================================
@@ -2060,6 +2073,11 @@ def get_tableau_crosstab_text(
 
     No parsing is performed here.
     """
+
+    from automations.actuals import tableau_source
+
+    if tableau_source.from_server():
+        return tableau_source.read_text(tableau_workbook_path, worksheet_name)
 
     # ========================================================
     # 1. SELECT WORKSHEET

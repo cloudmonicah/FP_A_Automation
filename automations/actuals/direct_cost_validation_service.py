@@ -1,4 +1,5 @@
 from __future__ import annotations
+from automations.actuals import tableau_source
 
 import csv
 import getpass
@@ -1834,7 +1835,7 @@ def run_live_direct_cost_validation(
 
         print("Waiting for Tableau Desktop...")
 
-        time.sleep(tableau_open_wait_seconds)
+        tableau_source.desktop_wait(tableau_open_wait_seconds)
 
     # ========================================================
     # 5. EXTRACT TABLEAU CROSSTAB

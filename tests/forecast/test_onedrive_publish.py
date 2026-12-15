@@ -101,18 +101,20 @@ def test_no_shared_folder_fails_each_workbook_without_copying(tmp_path, monkeypa
 def test_without_step3_every_category_workbook_is_copied(tmp_path):
     names = od.category_excel_workbooks("Other", "Nov")
     assert "FY27 CBL BELOW THE LINE_Nov Forecast.xlsx" in names
-    assert len(names) == len(set(names)) == 5
+    assert "FY27 MOBILE SAC COMMISSIONS_Nov Forecast.xlsx" in names
+    assert len(names) == len(set(names)) == 6
     out = tmp_path / "out"
     out.mkdir()
     for name in names:
         (out / name).write_text(name)
     root = tmp_path / "FY27 Forecast Workbooks"
-    for folder in ("Finance", "ALIV Business", "Consumer Solutions"):
+    for folder in ("Finance", "ALIV Business", "Consumer Solutions", "Consumer Sales"):
         (root / folder).mkdir(parents=True)
     result = od.copy_category_to_onedrive(
         category="Other", month_abbr="Nov", output_folder=out, shared_folder=root
     )
-    assert (result["copied"], result["failed"], result["skipped"]) == (5, 0, 0)
+    assert (result["copied"], result["failed"], result["skipped"]) == (6, 0, 0)
+    assert (root / "Consumer Sales" / "FY27 MOBILE SAC COMMISSIONS_Nov Forecast.xlsx").is_file()
     assert (root / "Consumer Solutions" / "FY27 MOBILE CONSUMER SAC_Nov Forecast.xlsx").is_file()
 
 

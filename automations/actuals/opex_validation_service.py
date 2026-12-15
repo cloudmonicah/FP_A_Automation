@@ -1,4 +1,5 @@
 from __future__ import annotations
+from automations.actuals import tableau_source
 
 from collections import defaultdict
 from datetime import date, datetime
@@ -1471,7 +1472,7 @@ def run_live_opex_validation(
 
         print("Waiting for Tableau Desktop...")
 
-        time.sleep(tableau_open_wait_seconds)
+        tableau_source.desktop_wait(tableau_open_wait_seconds)
     # --------------------------------------------------------
     # 5. EXTRACT TABLEAU CROSSTAB
     # --------------------------------------------------------

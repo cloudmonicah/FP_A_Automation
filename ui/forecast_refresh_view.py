@@ -15,6 +15,7 @@ from shared.forecast_output_paths import (
 import ttkbootstrap as tb
 
 from automations.forecast.mapping import FORECAST_CATEGORIES, routes_for
+
 from automations.forecast.service import (
     build_forecast_period,
     check_tableau_forecast_type,
@@ -42,6 +43,9 @@ MONTH_LOOKUP = {
 
 from ui.common import confirm_close_tableau, get_attention, tableau_sign_in
 from ui.forecast_messages import status_tiles, step2_message, step3_message
+
+# "One workbook" tab: list every forecast workbook in the mapping.
+ALL_CATEGORIES = "All"
 
 log = logging.getLogger(__name__)
 
@@ -324,7 +328,7 @@ class ForecastRefreshView(tb.Frame):
         from automations.forecast.mapping import forecast_workbooks
 
         self._single_run = None
-        self.single_category_var = tb.StringVar(value=FORECAST_CATEGORIES[0])
+        self.single_category_var = tb.StringVar(value=ALL_CATEGORIES)
         self.single_workbook_var = tb.StringVar()
         self.single_status_var = tb.StringVar(value="Pick a workbook, then run a step.")
         self._single_names = {}
@@ -333,18 +337,28 @@ class ForecastRefreshView(tb.Frame):
         pick.pack(fill="x")
         tb.Label(pick, text="Category").pack(side="left")
         category_combo = tb.Combobox(
-            pick, textvariable=self.single_category_var, values=list(FORECAST_CATEGORIES),
+            pick, textvariable=self.single_category_var,
+            values=[ALL_CATEGORIES, *FORECAST_CATEGORIES],
             state="readonly", width=12,
         )
         category_combo.pack(side="left", padx=(6, 14))
         tb.Label(pick, text="Workbook").pack(side="left")
         self.single_workbook_combo = tb.Combobox(
-            pick, textvariable=self.single_workbook_var, state="readonly", width=60
+            pick, textvariable=self.single_workbook_var, state="readonly", width=60, height=40
         )
         self.single_workbook_combo.pack(side="left", padx=(6, 0), fill="x", expand=True)
 
         def fill_workbooks(_event=None):
-            names = forecast_workbooks(self.single_category_var.get())
+            chosen = self.single_category_var.get()
+            categories = FORECAST_CATEGORIES if chosen == ALL_CATEGORIES else (chosen,)
+            # Every forecast workbook in the mapping, with the category it runs in.
+            self._single_categories = {}
+            for category in categories:
+                for name in forecast_workbooks(category):
+                    self._single_categories[name] = category
+            names = list(self._single_categories)
+            if chosen == ALL_CATEGORIES:
+                names.sort(key=str.lower)
             # Show names without the month ("FY27 OPEX Legal"); keep the mapping name.
             self._single_names = {n.rsplit("_", 1)[0]: n for n in names}
             self.single_workbook_combo.configure(values=list(self._single_names))
@@ -380,7 +394,7 @@ class ForecastRefreshView(tb.Frame):
         if not workbook:
             messagebox.showerror("One workbook", "Pick a workbook first.", parent=self.winfo_toplevel())
             return
-        command(self.single_category_var.get(), workbook=workbook)
+        command(self._single_categories[workbook], workbook=workbook)
 
     def _step_status(self, statuses: dict, category: str):
         """The status line to update: the one-workbook tab's while it is running."""

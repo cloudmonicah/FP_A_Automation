@@ -17,6 +17,7 @@ each report line is the sum of its sub codes (SAC_LINES). Handset revenues are
 credits in Tableau, so their sign is flipped to match the statement.
 """
 from __future__ import annotations
+from automations.actuals import tableau_source
 
 import getpass
 import shutil
@@ -451,7 +452,7 @@ def run_live_sac_validation(
                 opener(tableau_workbook_path=str(temporary))
                 opened = True
                 if wait_seconds:
-                    time.sleep(wait_seconds)
+                    tableau_source.desktop_wait(wait_seconds)
                 text = capture_with_reopen(
                     capture=capture,
                     opener=opener,

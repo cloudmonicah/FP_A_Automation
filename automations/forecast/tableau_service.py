@@ -308,6 +308,14 @@ def open_tableau_workbook(
     if not workbook_path.exists():
         raise FileNotFoundError("Tableau workbook was not found:\n" f"{workbook_path}")
 
+    from automations.actuals import tableau_source
+
+    if tableau_source.from_server():
+        # Actuals reading from Tableau Server: its tabs are downloaded, so
+        # Tableau Desktop is not opened.
+        print(f"Tableau Server: {workbook_path.name} is read from the server (not opened).")
+        return
+
     # Only one workbook open at a time: the automation finds Tableau's window
     # by title, and leftover workbooks slow Tableau down and confuse that search.
     from automations.actuals.tableau_desktop_close_service import (

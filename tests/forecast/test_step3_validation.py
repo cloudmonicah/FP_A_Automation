@@ -440,9 +440,10 @@ def test_selections_apply_to_existing_lines_and_leave_other_alone():
 
     keys = {(route["workbook"].rsplit("_", 1)[0], route["excel_sheet"]) for route in FORECAST_ROUTES}
     assert set(SELECTIONS) <= keys
-    for route in FORECAST_ROUTES:
-        if route["category"] == "Other":
-            assert "individual_include" not in route
+    # "Other" selections live in mapping.py itself; only SAC Commissions picks lines.
+    picking = [r["workbook"] for r in FORECAST_ROUTES
+               if r["category"] == "Other" and "individual_include" in r]
+    assert picking == ["FY27 MOBILE SAC COMMISSIONS_Aug Forecast.xlsx"]
     assert not [r for r in FORECAST_ROUTES
                 if r["category"] in ("OPEX", "Direct Cost") and r.get("validation_status") != "confirmed"]
 

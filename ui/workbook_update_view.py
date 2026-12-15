@@ -199,13 +199,15 @@ class WorkbookUpdateView(tb.Frame):
         card = tb.Labelframe(parent, text="Workbooks by category", padding=16)
         row = tb.Frame(card)
         row.pack(fill="x")
-        tb.Label(row, text="Categories").pack(side="left", padx=(0, 10))
-        for category in WORKBOOK_FOLDERS:
+        tb.Label(row, text="Categories").pack(side="left", anchor="n", padx=(0, 10))
+        boxes = tb.Frame(row)
+        boxes.pack(side="left")
+        for index, category in enumerate(WORKBOOK_FOLDERS):
             var = tb.BooleanVar(value=False)
             self.category_vars[category] = var
             tb.Checkbutton(
-                row, text=category, variable=var, command=self._refresh_workbook_list,
-            ).pack(side="left", padx=(0, 12))
+                boxes, text=category, variable=var, command=self._refresh_workbook_list,
+            ).grid(row=index // 4, column=index % 4, sticky="w", padx=(0, 12), pady=2)
         tb.Button(
             row, text="Tick all", bootstyle="link", command=lambda: self._tick_all(True)
         ).pack(side="right")

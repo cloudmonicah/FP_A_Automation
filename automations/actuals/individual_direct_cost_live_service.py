@@ -3,6 +3,7 @@
 Raw captures are NOT reconciled amounts. Existing financial validation stays unchanged.
 """
 from __future__ import annotations
+from automations.actuals import tableau_source
 from shared.friendly_errors import explain
 import csv
 import re
@@ -122,7 +123,7 @@ def run_individual_direct_cost_live(*, output_paths, closed_period, tableau_sett
             edits = _prepare(source, temp, worksheet, closed_period)
             open_tableau_workbook(tableau_workbook_path=str(temp))
             opened = True
-            time.sleep(wait_seconds)
+            tableau_source.desktop_wait(wait_seconds)
             text = get_tableau_crosstab_text(tableau_workbook_path=str(temp), worksheet_name=worksheet,
                                              opened_on_sheet=True)
             matrix = _matrix(text)
